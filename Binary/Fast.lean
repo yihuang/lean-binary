@@ -264,17 +264,17 @@ theorem toList_emptyWithCapacity (c : Nat) :
   funext len n
   induction len, n using encodeLEUFast.induct with
   | case1 len n h ih =>
-      rw [encodeLEUFast, if_pos h, leChunk_eq, ← ih, ← encodeLEU_chunk (by omega)]
-  | case2 len n h => rw [encodeLEUFast, if_neg h, leChunk_eq, encodeLEU_window (by omega)]
+      rw [encodeLEUFast, ite_eq_left h, leChunk_eq, ← ih, ← encodeLEU_chunk (by omega)]
+  | case2 len n h => rw [encodeLEUFast, ite_eq_right h, leChunk_eq, encodeLEU_window (by omega)]
 
 theorem encodeBEUFast.loop_eq (acc : List UInt8) (len n : Nat) :
     encodeBEUFast.loop acc len n = encodeBEU len n ++ acc := by
   induction acc, len, n using encodeBEUFast.loop.induct with
   | case1 acc len n h ih =>
-      rw [encodeBEUFast.loop, if_pos h, ih, beChunk_eq, ← List.append_assoc,
+      rw [encodeBEUFast.loop, ite_eq_left h, ih, beChunk_eq, ← List.append_assoc,
         ← encodeBEU_chunk (by omega)]
   | case2 acc len n h =>
-      rw [encodeBEUFast.loop, if_neg h, beChunk_eq, encodeBEU_window (by omega)]
+      rw [encodeBEUFast.loop, ite_eq_right h, beChunk_eq, encodeBEU_window (by omega)]
 
 @[csimp] theorem encodeBEU_eq_fast : @encodeBEU = @encodeBEUFast := by
   funext len n
@@ -284,19 +284,19 @@ theorem encodeLEBytesFast.loop_eq (acc : ByteArray) (len n : Nat) :
     (encodeLEBytesFast.loop acc len n).data.toList = acc.data.toList ++ encodeLEU len n := by
   induction acc, len, n using encodeLEBytesFast.loop.induct with
   | case1 acc len n h ih =>
-      rw [encodeLEBytesFast.loop, if_pos h, ih, pushLELimb_eq, List.append_assoc,
+      rw [encodeLEBytesFast.loop, ite_eq_left h, ih, pushLELimb_eq, List.append_assoc,
         ← encodeLEU_chunk (by omega)]
   | case2 acc len n h =>
-      rw [encodeLEBytesFast.loop, if_neg h, pushLEChunk_eq, encodeLEU_window (by omega)]
+      rw [encodeLEBytesFast.loop, ite_eq_right h, pushLEChunk_eq, encodeLEU_window (by omega)]
 
 theorem encodeBEBytesFast.loop_eq (acc : ByteArray) (len n : Nat) :
     (encodeBEBytesFast.loop acc len n).data.toList = acc.data.toList ++ encodeBEU len n := by
   induction len, n using encodeBEBytesFast.loop.induct with
   | case1 len n h ih =>
-      rw [encodeBEBytesFast.loop, if_pos h, pushBELimb_eq, ih, List.append_assoc,
+      rw [encodeBEBytesFast.loop, ite_eq_left h, pushBELimb_eq, ih, List.append_assoc,
         ← encodeBEU_chunk (by omega)]
   | case2 len n h =>
-      rw [encodeBEBytesFast.loop, if_neg h, pushBEChunk_eq (by omega),
+      rw [encodeBEBytesFast.loop, ite_eq_right h, pushBEChunk_eq (by omega),
         encodeBEU_window (by omega)]
 
 @[csimp] theorem encodeLEBytes_eq_fast : @encodeLEBytes = @encodeLEBytesFast := by
@@ -537,13 +537,13 @@ theorem decodeBEFromFast.byteLoop_eq_aux (ba : ByteArray) (hs : stop ≤ ba.size
   induction fuel with
   | zero =>
       intro acc i hf
-      rw [byteLoop, if_neg (by omega), show stop - i = 0 by omega, List.take_zero, List.foldl_nil]
+      rw [byteLoop, ite_eq_right (by omega), show stop - i = 0 by omega, List.take_zero, List.foldl_nil]
   | succ n ih =>
       intro acc i hf
       by_cases h : i < stop
-      · rw [byteLoop, if_pos h, show stop - i = (stop - (i + 1)) + 1 by omega,
+      · rw [byteLoop, ite_eq_left h, show stop - i = (stop - (i + 1)) + 1 by omega,
           window_peel ba i _ (by omega), List.foldl_cons, ih _ (i + 1) (by omega)]
-      · rw [byteLoop, if_neg h, show stop - i = 0 by omega, List.take_zero, List.foldl_nil]
+      · rw [byteLoop, ite_eq_right h, show stop - i = 0 by omega, List.take_zero, List.foldl_nil]
 
 theorem decodeBEFromFast.byteLoop_eq (ba : ByteArray) (hs : stop ≤ ba.size) (acc i : Nat) :
     byteLoop ba acc i stop =
@@ -575,19 +575,19 @@ theorem decodeBEFromFast.loop_eq_aux (ba : ByteArray) (hs : stop ≤ ba.size) :
   induction fuel with
   | zero =>
       intro acc i hf
-      rw [loop, if_neg (by omega), byteLoop_eq ba hs, decodeBEU_foldl,
+      rw [loop, ite_eq_right (by omega), byteLoop_eq ba hs, decodeBEU_foldl,
         window_length ba i stop hs]
   | succ n ih =>
       intro acc i hf
       by_cases h : i + 8 ≤ stop
       · have hlen : (ba.data.toList.drop (i + 8)).length = ba.size - (i + 8) := by
           rw [List.length_drop, ← ByteArray.size_eq_toList_length]
-        rw [loop, if_pos h, ih _ (i + 8) (by omega), window_chunk8 ba i stop h hs,
+        rw [loop, ite_eq_left h, ih _ (i + 8) (by omega), window_chunk8 ba i stop h hs,
           decodeBEU_append, toNat_beWord8, shiftLeft_64, List.length_take, hlen,
           show min (stop - (i + 8)) (ba.size - (i + 8)) = stop - (i + 8) by omega,
           show stop - i = 8 + (stop - (i + 8)) by omega, Nat.pow_add,
           Nat.add_mul, Nat.mul_assoc, Nat.add_assoc]
-      · rw [loop, if_neg h, byteLoop_eq ba hs, decodeBEU_foldl, window_length ba i stop hs]
+      · rw [loop, ite_eq_right h, byteLoop_eq ba hs, decodeBEU_foldl, window_length ba i stop hs]
 
 theorem decodeBEFromFast.loop_eq (ba : ByteArray) (hs : stop ≤ ba.size) (acc i : Nat) :
     loop ba acc i stop =

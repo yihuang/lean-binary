@@ -81,13 +81,13 @@ def ofBitVec (v : BitVec 256) : UInt256 :=
   by_cases h1 : i < 64
   · simp [h1]
   · by_cases h2 : i - 64 < 64
-    · rw [if_neg h1, if_pos h2, show (64 : Nat) + (i - 64) = i from by omega]
+    · rw [ite_eq_right h1, ite_eq_left h2, show (64 : Nat) + (i - 64) = i from by omega]
       simp [h2]
     · by_cases h3 : i - 64 - 64 < 64
-      · rw [if_neg h1, if_neg h2, if_pos h3,
+      · rw [ite_eq_right h1, ite_eq_right h2, ite_eq_left h3,
           show (128 : Nat) + (i - 64 - 64) = i from by omega]
         simp [h3]
-      · rw [if_neg h1, if_neg h2, if_neg h3,
+      · rw [ite_eq_right h1, ite_eq_right h2, ite_eq_right h3,
           show (192 : Nat) + (i - 64 - 64 - 64) = i from by omega]
         simp [h4]
 
@@ -98,24 +98,24 @@ argument: peel the three `append`s, then rewrite the index. -/
 private theorem getLsbD_l0 (a b c d : BitVec 64) {i : Nat} (hi : i < 64) :
     (a ++ b ++ c ++ d).getLsbD (192 + i) = a.getLsbD i := by
   simp only [BitVec.getLsbD_append]
-  rw [if_neg (by omega), if_neg (by omega), if_neg (by omega),
+  rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega),
     show 192 + i - 64 - 64 - 64 = i from by omega]
 
 private theorem getLsbD_l1 (a b c d : BitVec 64) {i : Nat} (hi : i < 64) :
     (a ++ b ++ c ++ d).getLsbD (128 + i) = b.getLsbD i := by
   simp only [BitVec.getLsbD_append]
-  rw [if_neg (by omega), if_neg (by omega), if_pos (by omega),
+  rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_left (by omega),
     show 128 + i - 64 - 64 = i from by omega]
 
 private theorem getLsbD_l2 (a b c d : BitVec 64) {i : Nat} (hi : i < 64) :
     (a ++ b ++ c ++ d).getLsbD (64 + i) = c.getLsbD i := by
   simp only [BitVec.getLsbD_append]
-  rw [if_neg (by omega), if_pos (by omega), show 64 + i - 64 = i from by omega]
+  rw [ite_eq_right (by omega), ite_eq_left (by omega), show 64 + i - 64 = i from by omega]
 
 private theorem getLsbD_l3 (a b c d : BitVec 64) {i : Nat} (hi : i < 64) :
     (a ++ b ++ c ++ d).getLsbD i = d.getLsbD i := by
   simp only [BitVec.getLsbD_append]
-  rw [if_pos (by omega)]
+  rw [ite_eq_left (by omega)]
 
 theorem ofBitVec_toBitVec (x : UInt256) : ofBitVec x.toBitVec = x := by
   obtain ⟨a, b, c, d⟩ := x
@@ -187,12 +187,12 @@ theorem toNat_ofInt_of_bounds {i : Int} {k : Nat} (hk0 : 0 < k) (hk : k ≤ 256)
   have hle : 2 ^ (k - 1) ≤ 2 ^ 255 := Nat.pow_le_pow_right (by omega) (by omega : k - 1 ≤ 255)
   have hleI : ((2 ^ (k - 1) : Nat) : Int) ≤ ((2 ^ 255 : Nat) : Int) := by exact_mod_cast hle
   by_cases hpos : 0 ≤ i
-  · rw [if_pos hpos, if_pos hpos, toNat_ofNat, show size = 2 ^ 256 from rfl]
+  · rw [ite_eq_left hpos, ite_eq_left hpos, toNat_ofNat, show size = 2 ^ 256 from rfl]
     have hlt : i.toNat < 2 ^ 256 := by
       have h : i < ((2 ^ 255 : Nat) : Int) := by omega
       omega
     rw [Nat.mod_eq_of_lt hlt]
-  · rw [if_neg hpos, if_neg hpos, toNat_ofNat, show size = 2 ^ 256 from rfl]
+  · rw [ite_eq_right hpos, ite_eq_right hpos, toNat_ofNat, show size = 2 ^ 256 from rfl]
     have hneg : i < 0 := by omega
     have hmag : (-i).toNat ≤ 2 ^ 255 := by
       have h : -((2 ^ 255 : Nat) : Int) ≤ i := by omega
@@ -215,19 +215,19 @@ theorem toInt_ofInt_of_bounds {i : Int} {k : Nat} (hk0 : 0 < k) (hk : k ≤ 256)
   have hle : 2 ^ (k - 1) ≤ 2 ^ 255 := Nat.pow_le_pow_right (by omega) (by omega : k - 1 ≤ 255)
   have hleI : ((2 ^ (k - 1) : Nat) : Int) ≤ ((2 ^ 255 : Nat) : Int) := by exact_mod_cast hle
   by_cases hpos : 0 ≤ i
-  · rw [if_pos hpos]
+  · rw [ite_eq_left hpos]
     have hlt : i.toNat < 2 ^ 255 := by
       have h : i < ((2 ^ 255 : Nat) : Int) := by omega
       omega
-    rw [if_pos hlt]
+    rw [ite_eq_left hlt]
     omega
-  · rw [if_neg hpos]
+  · rw [ite_eq_right hpos]
     have hneg : i < 0 := by omega
     have hmag : (-i).toNat ≤ 2 ^ 255 := by
       have h : -((2 ^ 255 : Nat) : Int) ≤ i := by omega
       omega
     have hge : ¬ (2 ^ 256 - (-i).toNat < 2 ^ 255) := by omega
-    rw [if_neg hge]
+    rw [ite_eq_right hge]
     have hcast : ((2 ^ 256 - (-i).toNat : Nat) : Int) = ((2 ^ 256 : Nat) : Int) - ((-i).toNat : Int) := by
       omega
     rw [hcast]
@@ -240,7 +240,7 @@ theorem toInt_inj {x y : UInt256} (h : x.toInt = y.toInt) : x = y := by
   have hx : x.toNat < 2 ^ 256 := by simpa [size] using x.toNat_lt
   have hy : y.toNat < 2 ^ 256 := by simpa [size] using y.toNat_lt
   by_cases hx2 : x.toNat < 2 ^ 255 <;> by_cases hy2 : y.toNat < 2 ^ 255 <;>
-    simp only [hx2, hy2, if_true, if_false] at h
+    simp only [hx2, hy2, ite_true, ite_false] at h
   all_goals omega
 
 
@@ -1004,10 +1004,10 @@ private theorem spliceFrom_eq : ∀ (bs : List UInt8) (l : List UInt8) (off : Na
       rw [spliceFrom,
         spliceFrom_eq bs (l.set off b) (off + 1) (by simp only [List.length_set]; omega),
         List.take_set, List.set_eq_take_append_cons_drop,
-        if_pos (by rw [List.length_take]; omega),
+        ite_eq_left (by rw [List.length_take]; omega),
         List.take_take, Nat.min_eq_left (by omega : off ≤ off + 1),
         List.drop_take, show off + 1 - (off + 1) = 0 from by omega, List.take_zero,
-        List.drop_set, if_pos (by omega),
+        List.drop_set, ite_eq_left (by omega),
         List.length_cons, show off + (bs.length + 1) = off + 1 + bs.length from by omega]
       simp
 
@@ -1505,9 +1505,9 @@ theorem toNat_ofBEByteArrayAt (ba : ByteArray) (off : Nat) (h : off + 32 ≤ ba.
   rw [decodeBEBytesFrom_eq_fast]
   show _ = decodeBEFromFast.loop ba 0 off (min (off + 32) ba.size)
   rw [show min (off + 32) ba.size = off + 32 from by omega,
-    decodeBEFromFast.loop, if_pos (by omega), decodeBEFromFast.loop, if_pos (by omega),
-    decodeBEFromFast.loop, if_pos (by omega), decodeBEFromFast.loop, if_pos (by omega),
-    decodeBEFromFast.loop, if_neg (by omega), decodeBEFromFast.byteLoop, if_neg (by omega),
+    decodeBEFromFast.loop, ite_eq_left (by omega), decodeBEFromFast.loop, ite_eq_left (by omega),
+    decodeBEFromFast.loop, ite_eq_left (by omega), decodeBEFromFast.loop, ite_eq_left (by omega),
+    decodeBEFromFast.loop, ite_eq_right (by omega), decodeBEFromFast.byteLoop, ite_eq_right (by omega),
     toNat_eq_limbs, ofBEByteArrayAt]
   simp only [beWord8At_eq, Nat.shiftLeft_eq, Nat.zero_mul, Nat.zero_add]
 

@@ -83,13 +83,13 @@ theorem ofTwosNat_twosRep {len : Nat} {v : Int} (h : InTwosRange len v) :
   · rename_i hv
     have hcast : ((v.toNat : Nat) : Int) = v := Int.toNat_of_nonneg hv
     have hlt : 2 * v.toNat < 256 ^ len := by omega
-    simp only [if_pos hlt]; omega
+    simp only [ite_eq_left hlt]; omega
   · rename_i hv
     have hnn : (0 : Int) ≤ ((256 ^ len : Nat) : Int) + v := by omega
     have hcast : ((((256 ^ len : Nat) : Int) + v).toNat : Int) = ((256 ^ len : Nat) : Int) + v :=
       Int.toNat_of_nonneg hnn
     have hnot : ¬ (2 * (((256 ^ len : Nat) : Int) + v).toNat < 256 ^ len) := by omega
-    simp only [if_neg hnot]; omega
+    simp only [ite_eq_right hnot]; omega
 
 /-- The dual inversion: the representative undoes the sign correction, for
     `u < 256 ^ len` — behind the encode-after-decode roundtrips the way
