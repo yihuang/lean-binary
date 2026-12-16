@@ -140,10 +140,29 @@ def size : Nat := 2 ^ 256
 /-- The byte width of `UInt256` (the EVM word size). -/
 abbrev byteSize : Nat := 32
 
+/-! ## Limb ↔ `Int` bridge -/
+
+/-- The 256-bit two's-complement word of an integer (modulo `2 ^ 256`).  On
+the ABI's valid range this is exactly `encodeInt`'s representative: positive
+values as themselves, negative values as `2 ^ 256 + i`. -/
+def ofInt (i : Int) : UInt256 :=
+  if 0 ≤ i then ofNat i.toNat
+  else ofNat (2 ^ 256 - ((-i).toNat % 2 ^ 256))
+
+/-- The signed two's-complement interpretation of a 256-bit word. -/
+def toInt (x : UInt256) : Int :=
+  if x.toNat < 2 ^ 255 then (x.toNat : Int)
+  else (x.toNat : Int) - ((2 ^ 256 : Nat) : Int)
+
 /-! ## Bridge lemmas between `ofNat` and `toNat` -/
 
 theorem toNat_lt (x : UInt256) : x.toNat < size := x.toBitVec.isLt
 
+theorem toInt_bounds (x : UInt256) :
+    -((2 ^ 255 : Nat) : Int) ≤ x.toInt ∧ x.toInt < ((2 ^ 255 : Nat) : Int) := by
+  unfold toInt
+  have hlt : x.toNat < 2 ^ 256 := by simpa [size] using x.toNat_lt
+  split <;> rename_i h <;> omega
 theorem toNat_ofNat (n : Nat) : (ofNat n).toNat = n % size := by
   rw [toNat, ofNat, toBitVec_ofBitVec]
   exact BitVec.toNat_ofNat ..
@@ -158,6 +177,73 @@ theorem toNat_inj {x y : UInt256} : x.toNat = y.toNat ↔ x = y := by
 theorem ofNat_toNat (x : UInt256) : ofNat x.toNat = x := by
   apply toNat_inj.mp
   rw [toNat_ofNat, Nat.mod_eq_of_lt x.toNat_lt]
+
+/-- The natural number represented by `ofInt i` inside a valid signed width. -/
+theorem toNat_ofInt_of_bounds {i : Int} {k : Nat} (hk0 : 0 < k) (hk : k ≤ 256)
+    (hi : -((2 ^ (k - 1) : Nat) : Int) ≤ i ∧ i < ((2 ^ (k - 1) : Nat) : Int)) :
+    (ofInt i).toNat =
+      if 0 ≤ i then i.toNat else 2 ^ 256 - (-i).toNat := by
+  unfold ofInt
+  have hle : 2 ^ (k - 1) ≤ 2 ^ 255 := Nat.pow_le_pow_right (by omega) (by omega : k - 1 ≤ 255)
+  have hleI : ((2 ^ (k - 1) : Nat) : Int) ≤ ((2 ^ 255 : Nat) : Int) := by exact_mod_cast hle
+  by_cases hpos : 0 ≤ i
+  · rw [if_pos hpos, if_pos hpos, toNat_ofNat, show size = 2 ^ 256 from rfl]
+    have hlt : i.toNat < 2 ^ 256 := by
+      have h : i < ((2 ^ 255 : Nat) : Int) := by omega
+      omega
+    rw [Nat.mod_eq_of_lt hlt]
+  · rw [if_neg hpos, if_neg hpos, toNat_ofNat, show size = 2 ^ 256 from rfl]
+    have hneg : i < 0 := by omega
+    have hmag : (-i).toNat ≤ 2 ^ 255 := by
+      have h : -((2 ^ 255 : Nat) : Int) ≤ i := by omega
+      omega
+    have hmod : (-i).toNat % 2 ^ 256 = (-i).toNat :=
+      Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt hmag (by decide))
+    rw [hmod]
+    by_cases heq : (-i).toNat = 0
+    · have : i = 0 := by omega
+      omega
+    · have hposmag : 0 < (-i).toNat := by omega
+      rw [Nat.mod_eq_of_lt (by omega)]
+
+/-- On the valid signed width, `toInt` inverts `ofInt`. -/
+theorem toInt_ofInt_of_bounds {i : Int} {k : Nat} (hk0 : 0 < k) (hk : k ≤ 256)
+    (hi : -((2 ^ (k - 1) : Nat) : Int) ≤ i ∧ i < ((2 ^ (k - 1) : Nat) : Int)) :
+    (ofInt i).toInt = i := by
+  unfold toInt
+  rw [toNat_ofInt_of_bounds hk0 hk hi]
+  have hle : 2 ^ (k - 1) ≤ 2 ^ 255 := Nat.pow_le_pow_right (by omega) (by omega : k - 1 ≤ 255)
+  have hleI : ((2 ^ (k - 1) : Nat) : Int) ≤ ((2 ^ 255 : Nat) : Int) := by exact_mod_cast hle
+  by_cases hpos : 0 ≤ i
+  · rw [if_pos hpos]
+    have hlt : i.toNat < 2 ^ 255 := by
+      have h : i < ((2 ^ 255 : Nat) : Int) := by omega
+      omega
+    rw [if_pos hlt]
+    omega
+  · rw [if_neg hpos]
+    have hneg : i < 0 := by omega
+    have hmag : (-i).toNat ≤ 2 ^ 255 := by
+      have h : -((2 ^ 255 : Nat) : Int) ≤ i := by omega
+      omega
+    have hge : ¬ (2 ^ 256 - (-i).toNat < 2 ^ 255) := by omega
+    rw [if_neg hge]
+    have hcast : ((2 ^ 256 - (-i).toNat : Nat) : Int) = ((2 ^ 256 : Nat) : Int) - ((-i).toNat : Int) := by
+      omega
+    rw [hcast]
+    omega
+
+/-- `toInt` is injective on 256-bit words. -/
+theorem toInt_inj {x y : UInt256} (h : x.toInt = y.toInt) : x = y := by
+  apply toNat_inj.mp
+  unfold toInt at h
+  have hx : x.toNat < 2 ^ 256 := by simpa [size] using x.toNat_lt
+  have hy : y.toNat < 2 ^ 256 := by simpa [size] using y.toNat_lt
+  by_cases hx2 : x.toNat < 2 ^ 255 <;> by_cases hy2 : y.toNat < 2 ^ 255 <;>
+    simp only [hx2, hy2, if_true, if_false] at h
+  all_goals omega
+
+
 
 /-- The bound in the `256 ^ byteSize` form used by the byte-codec layer. -/
 theorem toNat_lt_256 (x : UInt256) : x.toNat < 256 ^ byteSize := by
