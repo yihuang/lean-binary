@@ -89,7 +89,7 @@ gets the reference pipeline; the bench's `encodeBEMinBytes` and
 
 ### `UInt256` on limbs
 
-`&&&`, `|||` and `^^^` cost about 10 ns each, `*` 14, `+` 36 and `-` 66.
+`&&&`, `|||`, `^^^` and `+` cost about 10 ns each, `*` 14 and `-` 15.
 The shifts, the `Nat` and `Int` conversions and the byte-list codecs still go
 through a bignum.
 
@@ -242,7 +242,7 @@ every theorem is stated through it or through `toNat`.
   and the limb decompositions `toNat_eq_limbs` / `toNat_window_l0` … `l3`
 - Wrap-around arithmetic/bitwise ops via instances: `Add`, `Sub`, `Mul`,
   `AndOp`, `OrOp`, `XorOp`, `Complement`, `HShiftLeft`, `HShiftRight`,
-  with `toNat_add` / `toNat_mul` / `toNat_sub`
+  with `toNat_add` / `toNat_mul` / `toNat_sub` / `toNat_not`
 - Signed view: `ofInt`, `toInt`, with `toInt_bounds`, `toInt_ofInt_of_bounds`,
   `toInt_inj`
 - Byte codec (32 bytes): `toBEBytes`, `toLEBytes`, `ofBEBytes`, `ofLEBytes`

@@ -348,165 +348,16 @@ theorem toNat_eq_limbs (x : UInt256) :
   simp only [Nat.shiftLeft_eq]
   rfl
 
-/-! ### addition, limb-native
+/-! ### arithmetic, limb-native
 
-`add` cannot be done by a distribution lemma the way the bitwise four were: it
-carries across limbs.  So the schoolbook chain, least significant limb first,
-with the carry out of each step detected by wraparound — `x + y` wraps iff the
-sum landed below `x`, and adding the incoming carry can wrap once more.
+Addition and multiplication carry across limbs, so no distribution lemma does
+them the way it did the bitwise four.  Both are schoolbook chains over one step
+(`acc`): add a word into a running low half and count the wraps, a sum having
+wrapped iff it landed below what it started from.
 
-The specification stays `ofBitVec (a.toBitVec + b.toBitVec)`; the swap is proved
-through `toNat`, where `toNat_add` already says what the specification computes
-and `toNat_eq_limbs` says what the limbs denote.  `omega` does the rest, one
-limb at a time. -/
-
-/-- One limb of the chain: `x + y + c`, and the carry out.  `x + y` wraps iff
-the sum landed below `x`, and adding the incoming carry can wrap once more; at
-most one of the two happens, so a single `||` is the carry. -/
-@[inline] private def addLimb (x y c : UInt64) : UInt64 × UInt64 :=
-  let s := x + y
-  let t := s + c
-  (t, if s < x || t < s then 1 else 0)
-
-/-- The limb step is exactly division with remainder by `2 ^ 64`: the low half
-is the sum modulo, the carry is the quotient. -/
-private theorem addLimb_spec (x y c : UInt64) (hc : c.toNat ≤ 1) :
-    (addLimb x y c).1.toNat + 2 ^ 64 * (addLimb x y c).2.toNat
-      = x.toNat + y.toNat + c.toNat := by
-  -- in `2 ^ 64` form, not `UInt64.size`: `omega` treats the latter as opaque
-  have hx : x.toNat < 2 ^ 64 := UInt64.toNat_lt x
-  have hy : y.toNat < 2 ^ 64 := UInt64.toNat_lt y
-  have hlow : (addLimb x y c).1.toNat = (x.toNat + y.toNat + c.toNat) % 2 ^ 64 := by
-    simp only [addLimb, UInt64.toNat_add]
-    omega
-  have hcarry : (addLimb x y c).2.toNat = (x.toNat + y.toNat + c.toNat) / 2 ^ 64 := by
-    simp only [addLimb]
-    split
-    · next h =>
-        simp only [Bool.or_eq_true, UInt64.lt_iff_toNat_lt, UInt64.toNat_add,
-          decide_eq_true_eq] at h
-        simp only [UInt64.toNat_ofNat]
-        omega
-    · next h =>
-        simp only [Bool.or_eq_true, UInt64.lt_iff_toNat_lt, UInt64.toNat_add,
-          decide_eq_true_eq, not_or, Nat.not_lt] at h
-        simp only [UInt64.toNat_ofNat]
-        omega
-  rw [hlow, hcarry]
-  omega
-
-/-- Everything the chain needs of one step, in one place: the pair is division
-with remainder by `2 ^ 64` — low half the remainder, carry the quotient — the
-carry is a bit, which is what lets the next step apply, and the low half is
-bounded, which `omega` cannot read off the type.  Bundled so the caller never
-has to spell the nested `addLimb` terms out. -/
-private theorem addLimb_ok (x y c : UInt64) (hc : c.toNat ≤ 1) :
-    (addLimb x y c).1.toNat + 2 ^ 64 * (addLimb x y c).2.toNat
-        = x.toNat + y.toNat + c.toNat
-      ∧ (addLimb x y c).2.toNat ≤ 1
-      ∧ (addLimb x y c).1.toNat < 2 ^ 64 :=
-  ⟨addLimb_spec x y c hc, by simp only [addLimb]; split <;> simp, UInt64.toNat_lt _⟩
-
-protected def addFast (a b : UInt256) : UInt256 :=
-  let p3 := addLimb a.l3 b.l3 0
-  let p2 := addLimb a.l2 b.l2 p3.2
-  let p1 := addLimb a.l1 b.l1 p2.2
-  let p0 := addLimb a.l0 b.l0 p1.2
-  ⟨p0.1, p1.1, p2.1, p3.1⟩
-
-/-- What the specification computes, spelled out here rather than taken from
-`toNat_add`: that one is stated over `+`, so it lives below the `Add` instance,
-and the `@[csimp]` has to sit above the instance to reach it. -/
-private theorem toNat_add_def (a b : UInt256) :
-    (UInt256.add a b).toNat = (a.toNat + b.toNat) % 2 ^ 256 := by
-  rw [UInt256.add, toNat, toBitVec_ofBitVec]; exact BitVec.toNat_add ..
-
-@[csimp] theorem add_eq_addFast : @UInt256.add = @UInt256.addFast := by
-  funext a b
-  rw [← toNat_inj]
-  -- each step's incoming carry is inferred from the previous step's bound
-  have h3 := addLimb_ok a.l3 b.l3 0 (by simp)
-  have h2 := addLimb_ok a.l2 b.l2 _ h3.2.1
-  have h1 := addLimb_ok a.l1 b.l1 _ h2.2.1
-  have h0 := addLimb_ok a.l0 b.l0 _ h1.2.1
-  -- without this the chain starts from an opaque `UInt64.toNat 0`
-  simp only [show (0 : UInt64).toNat = 0 from rfl] at h3
-  -- `omega` cannot get a limb's bound from its type
-  have ba0 := UInt64.toNat_lt a.l0; have ba1 := UInt64.toNat_lt a.l1
-  have ba2 := UInt64.toNat_lt a.l2; have ba3 := UInt64.toNat_lt a.l3
-  have bb0 := UInt64.toNat_lt b.l0; have bb1 := UInt64.toNat_lt b.l1
-  have bb2 := UInt64.toNat_lt b.l2; have bb3 := UInt64.toNat_lt b.l3
-  rw [toNat_add_def, UInt256.addFast]
-  simp only [toNat_eq_limbs]
-  omega
-
-/-- `a - b` as `a + ~b + 1`, the two's-complement identity, so subtraction
-reuses the limb adder rather than needing a borrow chain of its own.  Two adds
-and a complement is more work than a dedicated chain would be, and a great deal
-less than rebuilding a bignum. -/
-protected def subFast (a b : UInt256) : UInt256 :=
-  UInt256.addFast (UInt256.addFast a (UInt256.notFast b)) ⟨0, 0, 0, 1⟩
-
-@[csimp] theorem sub_eq_subFast : @UInt256.sub = @UInt256.subFast := by
-  funext a b
-  rw [← toNat_inj]
-  have hb : b.toNat < 2 ^ 256 := b.toNat_lt
-  have hnot : (UInt256.notFast b).toNat = 2 ^ 256 - 1 - b.toNat := by
-    rw [← not_eq_notFast, UInt256.not, toNat, toBitVec_ofBitVec]
-    exact BitVec.toNat_not
-  have hone : (⟨0, 0, 0, 1⟩ : UInt256).toNat = 1 := by rw [toNat_eq_limbs]; rfl
-  have hsub : (UInt256.sub a b).toNat = (2 ^ 256 - b.toNat + a.toNat) % 2 ^ 256 := by
-    rw [UInt256.sub, toNat, toBitVec_ofBitVec]; exact BitVec.toNat_sub ..
-  have hadd : ∀ x y : UInt256,
-      (UInt256.addFast x y).toNat = (x.toNat + y.toNat) % 2 ^ 256 := fun x y => by
-    rw [← add_eq_addFast]; exact toNat_add_def x y
-  rw [hsub, UInt256.subFast, hadd, hadd, hnot, hone]
-  omega
-
-/-- The full `64×64 → 128` product, as `(low, high)` — low half first, the same
-convention as `addLimb` and `acc`, so the spec equations all read
-`.1 + 2 ^ 64 * .2`. -/
-@[inline] private def mul64 (x y : UInt64) : UInt64 × UInt64 :=
-  let b : UInt64 := 4294967296
-  let xl := x % b; let xh := x / b
-  let yl := y % b; let yh := y / b
-  let ll := xl * yl
-  let lh := xl * yh
-  let hl := xh * yl
-  let t := ll / b + lh % b + hl % b
-  (t % b * b + ll % b, xh * yh + lh / b + hl / b + t / b)
-
-/-- The product is `low + 2 ^ 64 * high`, and the low half is a word — the
-same bundle shape as `addLimb_ok`, so the capstone proof never spells the
-`mul64` terms out to state a bound. -/
-private theorem mul64_spec (x y : UInt64) :
-    (mul64 x y).1.toNat + 2 ^ 64 * (mul64 x y).2.toNat = x.toNat * y.toNat
-      ∧ (mul64 x y).1.toNat < 2 ^ 64 := by
-  refine ⟨?_, UInt64.toNat_lt _⟩
-  have hb : (4294967296 : UInt64).toNat = 2 ^ 32 := rfl
-  have hx := UInt64.toNat_lt x
-  have hy := UInt64.toNat_lt y
-  -- tight bounds on the half-products: the high half fits only just
-  have q1 : x.toNat % 2 ^ 32 * (y.toNat % 2 ^ 32) ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
-    Nat.mul_le_mul (by omega) (by omega)
-  have q2 : x.toNat % 2 ^ 32 * (y.toNat / 2 ^ 32) ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
-    Nat.mul_le_mul (by omega) (by omega)
-  have q3 : x.toNat / 2 ^ 32 * (y.toNat % 2 ^ 32) ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
-    Nat.mul_le_mul (by omega) (by omega)
-  have q4 : x.toNat / 2 ^ 32 * (y.toNat / 2 ^ 32) ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
-    Nat.mul_le_mul (by omega) (by omega)
-  -- the expansion `omega` cannot do: variable times variable, and no `ring` here
-  have hexp : ∀ xh xl yh yl : Nat,
-      (xh * 2 ^ 32 + xl) * (yh * 2 ^ 32 + yl)
-        = xh * yh * 2 ^ 64 + (xh * yl + xl * yh) * 2 ^ 32 + xl * yl := by
-    intro xh xl yh yl
-    simp only [Nat.add_mul, Nat.mul_add]
-    ac_rfl
-  have hxy := hexp (x.toNat / 2 ^ 32) (x.toNat % 2 ^ 32) (y.toNat / 2 ^ 32) (y.toNat % 2 ^ 32)
-  rw [Nat.div_add_mod', Nat.div_add_mod'] at hxy
-  simp only [mul64, UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_div,
-    UInt64.toNat_mod, hb]
-  omega
+The swaps are proved through `toNat`: the `…_def` lemmas say what the
+specification computes, `toNat_eq_limbs` what the limbs denote, and `omega`
+does the rest a limb at a time. -/
 
 /-- One accumulation step: add `v` into the running low half, counting the
 wraps.  The carry is compared out, not branched on — an `if` here would put the
@@ -547,17 +398,17 @@ private theorem accs_ok : ∀ (vs : List UInt64) (s : UInt64 × UInt64),
       simp only [List.foldl_cons, List.map_cons, List.sum_cons, List.length_cons] at *
       omega
 
-/-- The two accumulation widths the multiplier uses, named so the assembly
-proof and the definition mention the same term.  Each is `accs_ok` at a literal
-list, which is definitionally the unrolled fold. -/
+/-- The two accumulation widths in use, named so a proof and its definition
+mention the same term.  Each is `accs_ok` at a literal list, which is
+definitionally the unrolled fold. -/
 @[inline] private def acc2 (s v₁ v₂ : UInt64) : UInt64 × UInt64 :=
   acc (acc (s, 0) v₁) v₂
 
 @[inline] private def acc5 (s v₁ v₂ v₃ v₄ v₅ : UInt64) : UInt64 × UInt64 :=
   acc (acc (acc (acc (acc (s, 0) v₁) v₂) v₃) v₄) v₅
 
-/-- Value equation and the word bound on the low half, bundled like
-`addLimb_ok` so the capstone proof never spells the nested terms out. -/
+/-- The value equation, and the word bound on the low half, which `omega` cannot
+read off the type. -/
 private theorem acc2_ok (s v₁ v₂ : UInt64) :
     (acc2 s v₁ v₂).1.toNat + 2 ^ 64 * (acc2 s v₁ v₂).2.toNat
         = s.toNat + (v₁.toNat + v₂.toNat)
@@ -570,6 +421,103 @@ private theorem acc5_ok (s v₁ v₂ v₃ v₄ v₅ : UInt64) :
       ∧ (acc5 s v₁ v₂ v₃ v₄ v₅).1.toNat < 2 ^ 64 :=
   ⟨by simpa [acc5] using (accs_ok [v₁, v₂, v₃, v₄, v₅] (s, 0) (by simp)).1,
    UInt64.toNat_lt _⟩
+
+/-- Limb by limb, least significant first, each carry fed to the next. -/
+protected def addFast (a b : UInt256) : UInt256 :=
+  let p3 := acc2 a.l3 b.l3 0
+  let p2 := acc2 a.l2 b.l2 p3.2
+  let p1 := acc2 a.l1 b.l1 p2.2
+  let p0 := acc2 a.l0 b.l0 p1.2
+  ⟨p0.1, p1.1, p2.1, p3.1⟩
+
+/-- What the specification computes, stated over `UInt256.add` rather than `+`:
+the `@[csimp]` has to sit above the `Add` instance to reach it, so `toNat_add`
+below is this lemma restated.  Likewise for the other operations. -/
+private theorem toNat_add_def (a b : UInt256) :
+    (UInt256.add a b).toNat = (a.toNat + b.toNat) % 2 ^ 256 := by
+  rw [UInt256.add, toNat, toBitVec_ofBitVec]; exact BitVec.toNat_add ..
+
+@[csimp] theorem add_eq_addFast : @UInt256.add = @UInt256.addFast := by
+  funext a b
+  have h3 := acc2_ok a.l3 b.l3 0
+  have h2 := acc2_ok a.l2 b.l2 (acc2 a.l3 b.l3 0).2
+  have h1 := acc2_ok a.l1 b.l1 (acc2 a.l2 b.l2 (acc2 a.l3 b.l3 0).2).2
+  have h0 := acc2_ok a.l0 b.l0 (acc2 a.l1 b.l1 (acc2 a.l2 b.l2 (acc2 a.l3 b.l3 0).2).2).2
+  -- without this the chain starts from an opaque `UInt64.toNat 0`
+  simp only [show (0 : UInt64).toNat = 0 from rfl] at h3
+  rw [← toNat_inj, toNat_add_def, UInt256.addFast]
+  simp only [toNat_eq_limbs]
+  omega
+
+/-- `a - b` as `a + ~b + 1`, the two's-complement identity, so subtraction
+reuses the limb adder rather than needing a borrow chain of its own.  Two adds
+and a complement is more work than a dedicated chain would be, and a great deal
+less than rebuilding a bignum. -/
+protected def subFast (a b : UInt256) : UInt256 :=
+  UInt256.addFast (UInt256.addFast a (UInt256.notFast b)) ⟨0, 0, 0, 1⟩
+
+private theorem toNat_not_def (a : UInt256) : (UInt256.not a).toNat = 2 ^ 256 - 1 - a.toNat := by
+  rw [UInt256.not, toNat, toBitVec_ofBitVec]; exact BitVec.toNat_not
+
+private theorem toNat_sub_def (a b : UInt256) :
+    (UInt256.sub a b).toNat = (2 ^ 256 - b.toNat + a.toNat) % 2 ^ 256 := by
+  rw [UInt256.sub, toNat, toBitVec_ofBitVec]; exact BitVec.toNat_sub ..
+
+@[csimp] theorem sub_eq_subFast : @UInt256.sub = @UInt256.subFast := by
+  funext a b
+  rw [← toNat_inj]
+  have hb : b.toNat < 2 ^ 256 := b.toNat_lt
+  have hnot : (UInt256.notFast b).toNat = 2 ^ 256 - 1 - b.toNat := by
+    rw [← not_eq_notFast]; exact toNat_not_def b
+  have hone : (⟨0, 0, 0, 1⟩ : UInt256).toNat = 1 := by rw [toNat_eq_limbs]; rfl
+  have hadd : ∀ x y : UInt256,
+      (UInt256.addFast x y).toNat = (x.toNat + y.toNat) % 2 ^ 256 := fun x y => by
+    rw [← add_eq_addFast]; exact toNat_add_def x y
+  rw [toNat_sub_def, UInt256.subFast, hadd, hadd, hnot, hone]
+  omega
+
+/-- The full `64×64 → 128` product, as `(low, high)` — low half first, the same
+convention as `acc`, so the spec equations all read `.1 + 2 ^ 64 * .2`. -/
+@[inline] private def mul64 (x y : UInt64) : UInt64 × UInt64 :=
+  let b : UInt64 := 4294967296
+  let xl := x % b; let xh := x / b
+  let yl := y % b; let yh := y / b
+  let ll := xl * yl
+  let lh := xl * yh
+  let hl := xh * yl
+  let t := ll / b + lh % b + hl % b
+  (t % b * b + ll % b, xh * yh + lh / b + hl / b + t / b)
+
+/-- The product is `low + 2 ^ 64 * high`, and the low half is a word — the
+same bundle shape as `acc2_ok`. -/
+private theorem mul64_spec (x y : UInt64) :
+    (mul64 x y).1.toNat + 2 ^ 64 * (mul64 x y).2.toNat = x.toNat * y.toNat
+      ∧ (mul64 x y).1.toNat < 2 ^ 64 := by
+  refine ⟨?_, UInt64.toNat_lt _⟩
+  have hb : (4294967296 : UInt64).toNat = 2 ^ 32 := rfl
+  have hx := UInt64.toNat_lt x
+  have hy := UInt64.toNat_lt y
+  -- tight bounds on the half-products: the high half fits only just
+  have q1 : x.toNat % 2 ^ 32 * (y.toNat % 2 ^ 32) ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
+    Nat.mul_le_mul (by omega) (by omega)
+  have q2 : x.toNat % 2 ^ 32 * (y.toNat / 2 ^ 32) ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
+    Nat.mul_le_mul (by omega) (by omega)
+  have q3 : x.toNat / 2 ^ 32 * (y.toNat % 2 ^ 32) ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
+    Nat.mul_le_mul (by omega) (by omega)
+  have q4 : x.toNat / 2 ^ 32 * (y.toNat / 2 ^ 32) ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
+    Nat.mul_le_mul (by omega) (by omega)
+  -- the expansion `omega` cannot do: variable times variable, and no `ring` here
+  have hexp : ∀ xh xl yh yl : Nat,
+      (xh * 2 ^ 32 + xl) * (yh * 2 ^ 32 + yl)
+        = xh * yh * 2 ^ 64 + (xh * yl + xl * yh) * 2 ^ 32 + xl * yl := by
+    intro xh xl yh yl
+    simp only [Nat.add_mul, Nat.mul_add]
+    ac_rfl
+  have hxy := hexp (x.toNat / 2 ^ 32) (x.toNat % 2 ^ 32) (y.toNat / 2 ^ 32) (y.toNat % 2 ^ 32)
+  rw [Nat.div_add_mod', Nat.div_add_mod'] at hxy
+  simp only [mul64, UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_div,
+    UInt64.toNat_mod, hb]
+  omega
 
 /-- Six full limb products accumulated into three weights, and a fourth row of
 wrapping products.  Products of total weight four and above are dropped: they
@@ -588,7 +536,6 @@ protected def mulFast (a b : UInt256) : UInt256 :=
   let w3 := w2.2 + p02.2 + p11.2 + p20.2 + A0 * B3 + A1 * B2 + A2 * B1 + A3 * B0
   ⟨w3, w2.1, w1.1, p00.1⟩
 
-/-- What the specification computes, as `toNat_add_def` does for addition. -/
 private theorem toNat_mul_def (a b : UInt256) :
     (UInt256.mul a b).toNat = (a.toNat * b.toNat) % 2 ^ 256 := by
   rw [UInt256.mul, toNat, toBitVec_ofBitVec]; exact BitVec.toNat_mul ..
@@ -636,13 +583,16 @@ instance : HShiftLeft UInt256 Nat UInt256 := ⟨UInt256.shiftLeft⟩
 instance : HShiftRight UInt256 Nat UInt256 := ⟨UInt256.shiftRight⟩
 
 theorem toNat_add (a b : UInt256) : (a + b).toNat = (a.toNat + b.toNat) % size :=
-  by rw [show a + b = UInt256.add a b from rfl, UInt256.add, toNat, toBitVec_ofBitVec]; exact BitVec.toNat_add ..
+  toNat_add_def a b
 
 theorem toNat_mul (a b : UInt256) : (a * b).toNat = (a.toNat * b.toNat) % size :=
-  by rw [show a * b = UInt256.mul a b from rfl, UInt256.mul, toNat, toBitVec_ofBitVec]; exact BitVec.toNat_mul ..
+  toNat_mul_def a b
 
 theorem toNat_sub (a b : UInt256) : (a - b).toNat = (size - b.toNat + a.toNat) % size :=
-  by rw [show a - b = UInt256.sub a b from rfl, UInt256.sub, toNat, toBitVec_ofBitVec]; exact BitVec.toNat_sub ..
+  toNat_sub_def a b
+
+theorem toNat_not (a : UInt256) : (~~~a).toNat = size - 1 - a.toNat :=
+  toNat_not_def a
 
 /-! ## limb decomposition
 
