@@ -1497,19 +1497,17 @@ def ofBEByteArrayAt (ba : ByteArray) (off : Nat) (h : off + 32 ≤ ba.size) : UI
    beWord8At ba (off + 16) (by omega),
    beWord8At ba (off + 24) (by omega)⟩
 
-/-- **Agreement**: the limb read denotes the windowed `Nat` read.  Four
-unfoldings of the chunked loop, which under the bound takes its eight-byte
-branch every time, then stops on an empty tail. -/
+/-- **Agreement**: the limb read denotes the windowed `Nat` read, split into its
+four chunks. -/
 theorem toNat_ofBEByteArrayAt (ba : ByteArray) (off : Nat) (h : off + 32 ≤ ba.size) :
     (ofBEByteArrayAt ba off h).toNat = decodeBEBytesFrom ba off 32 := by
-  rw [decodeBEBytesFrom_eq_fast]
-  show _ = decodeBEFromFast.loop ba 0 off (min (off + 32) ba.size)
-  rw [show min (off + 32) ba.size = off + 32 from by omega,
-    decodeBEFromFast.loop, ite_eq_left (by omega), decodeBEFromFast.loop, ite_eq_left (by omega),
-    decodeBEFromFast.loop, ite_eq_left (by omega), decodeBEFromFast.loop, ite_eq_left (by omega),
-    decodeBEFromFast.loop, ite_eq_right (by omega), decodeBEFromFast.byteLoop, ite_eq_right (by omega),
-    toNat_eq_limbs, ofBEByteArrayAt]
-  simp only [beWord8At_eq, Nat.shiftLeft_eq, Nat.zero_mul, Nat.zero_add]
+  rw [decodeBEBytesFrom_add ba off 8 24 h, decodeBEBytesFrom_add ba _ 8 16 h,
+    decodeBEBytesFrom_add ba _ 8 8 h, decodeBEBytesFrom_eight ba off (by omega),
+    decodeBEBytesFrom_eight ba (off + 8) (by omega),
+    decodeBEBytesFrom_eight ba (off + 8 + 8) (by omega),
+    decodeBEBytesFrom_eight ba (off + 8 + 8 + 8) h, toNat_eq_limbs]
+  simp only [ofBEByteArrayAt, Nat.add_assoc, Nat.reduceAdd]
+  omega
 
 /-- **Refinement**: the `ByteArray` decoder agrees with the `List UInt8` decoder. -/
 theorem ofBEByteArray_eq_ofBEBytes (ba : ByteArray) :

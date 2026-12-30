@@ -65,8 +65,8 @@ rewrite it):
 | `encodeLEBytes` | 3983 ns | 484 ns | 8.2× |
 | `decodeBEU` | 5867 ns | 744 ns | 7.9× |
 | `decodeLEU` | 5925 ns | 1201 ns | 4.9× |
-| `decodeBEBytes` | 5848 ns | 919 ns | 6.4× |
-| `decodeLEBytes` | 6040 ns | 1288 ns | 4.7× |
+| `decodeBEBytes` | 5848 ns | 758 ns | 7.7× |
+| `decodeLEBytes` | 6040 ns | 1013 ns | 6.0× |
 
 About 212 ns of each encode row is the benchmark's own loop, one bignum add.
 Values below `2 ^ 63` are unboxed and never took the bignum path, so they see
@@ -77,8 +77,8 @@ Reading every 32-byte word out of one buffer:
 
 | buffer | ref | now |
 |---|---|---|
-| 16 words | 2942 ns/word | 72 ns/word |
-| 128 words | 22310 ns/word | 32 ns/word |
+| 16 words | 2942 ns/word | 67 ns/word |
+| 128 words | 22310 ns/word | 26 ns/word |
 
 `ref` grows with the buffer because each window re-walks it from the front.
 
@@ -142,8 +142,8 @@ Windowed reads for decoding a field out of a larger buffer:
 the value of the `len` bytes at offset `off`, specified by `drop`/`take` so
 they compose with the list theory, and clamped to the buffer exactly as
 `take` clamps.  `decodeBEBytesFrom_zero` / `decodeLEBytesFrom_zero` recover
-the whole-buffer decoders.  `Binary.Fast` implements the big-endian one by
-index, so a reader that walks many fields of one buffer never slices it.
+the whole-buffer decoders.  `Binary.Fast` implements both by index, so a
+reader that walks many fields of one buffer never slices it.
 
 ### Fast layer (`Binary.Fast`)
 
@@ -156,12 +156,15 @@ The window: `two_pow_64_eq`, `shiftRight_64`, `shiftLeft_64`,
 Machine-word chunks: `leChunk_eq`, `beChunk_eq`, `pushLEChunk_eq`,
 `pushLELimb_eq`, `pushBEChunk_eq`, `pushBELimb_eq`, `toNat_foldl_beWordStep`,
 `toNat_beWord8`.
-Windowed reads: `window_peel`, `window_length`, `window_chunk8`,
-`decodeBEFromFast.byteLoop_eq`, `decodeBEFromFast.loop_eq`.
+Windowed reads: `window_peel`, `window_length`, `window_clamp`, `window_eight`;
+the splitting laws `decodeBEBytesFrom_add` / `decodeLEBytesFrom_add`, with
+`…_one` and `…_eight` for the two steps the loops take (`beWord8At` /
+`leWord8At` read eight bytes as one machine word);
+`decodeBEFromFast.loop_eq` / `decodeLEFromFast.loop_eq`.
 The `@[csimp]` bridges: `encodeLEU_eq_fast`, `encodeBEU_eq_fast`,
 `encodeLEBytes_eq_fast`, `encodeBEBytes_eq_fast`, `decodeLEU_eq_fast`,
 `decodeBEU_eq_fast`, `decodeLEBytes_eq_fast`, `decodeBEBytes_eq_fast`,
-`decodeBEBytesFrom_eq_fast`.
+`decodeBEBytesFrom_eq_fast`, `decodeLEBytesFrom_eq_fast`.
 
 ### Fixed layer (`Binary.Fixed`)
 
