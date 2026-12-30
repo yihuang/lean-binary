@@ -14,3 +14,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: leanprover/lean-action@v1
+      # Not a default target; fails if a fast path disagrees with its definition.
+      - name: Bench
+        run: lake build bench && ./.lake/build/bin/bench

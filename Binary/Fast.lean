@@ -26,7 +26,7 @@ codecs therefore work **eight bytes at a time**: `UInt64.ofNat n` takes the low
 64 bits into a machine word (no allocation), those eight bytes are produced or
 consumed with `UInt64` shifts and multiplies (free), and a single `n >>> 64`
 advances to the next chunk.  A 32-byte word costs 4 bignum operations instead
-of 32 — measured 9–13× faster (`lake build bench`).
+of 32.
 
 Chunking is licensed by two `Binary.Core` laws, `encodeLE_add` (a fixed-width
 encoding may be computed in pieces) and `encodeLE_mod_of_dvd` (the low `len`
@@ -44,8 +44,9 @@ ordinary theorem, and deleting the `@[csimp]` attributes would change
 performance and nothing else.
 
 `@[csimp]` rewrites calls in modules compiled *after* the attribute is in
-scope, so this module is imported by `Binary.Fixed` and `Binary.UInt256` rather
-than the other way round; anything downstream of those gets the fast code too.
+scope, so this module is imported by the codec modules built on it
+(`Binary.Fixed`, `Binary.Minimal`, `Binary.Signed`, `Binary.UInt256`) rather than
+the other way round; anything downstream of those gets the fast code too.
 -/
 
 namespace Binary
@@ -72,6 +73,11 @@ which is this statement one type up; core has no `Nat` counterpart.  Not to be
 confused with `Nat.shiftLeft_add`, which composes two shifts. -/
 theorem add_shiftLeft (a b k : Nat) : (a + b) <<< k = (a <<< k) + (b <<< k) := by
   rw [Nat.shiftLeft_eq, Nat.add_mul, ← Nat.shiftLeft_eq, ← Nat.shiftLeft_eq]
+
+/-- A value `a` bytes up, shifted by `k` bits. -/
+theorem pow256_mul_shiftLeft (a n k : Nat) : (256 ^ a * n) <<< k = n <<< (k + 8 * a) := by
+  rw [Nat.shiftLeft_eq, Nat.shiftLeft_eq, Nat.pow_add, Nat.pow_mul]
+  ac_rfl
 
 /-- `256 ^ len` divides `2 ^ 64` whenever `len ≤ 8`: the side condition that
 lets a `len`-byte encoding be read out of a truncating `UInt64`. -/
@@ -382,6 +388,24 @@ theorem toNat_beWord8 (b0 b1 b2 b3 b4 b5 b6 b7 : UInt8) :
   rw [← h]
   rfl
 
+/-- The eight bytes at `off`, least significant first, as one machine word:
+`beWord8At` read backwards, with the same unchecked loads. -/
+@[inline] def leWord8At (ba : ByteArray) (off : Nat) (h : off + 8 ≤ ba.size) : UInt64 :=
+  beWord8 ba[off+7] ba[off+6] ba[off+5] ba[off+4]
+          ba[off+3] ba[off+2] ba[off+1] ba[off]
+
+theorem leWord8At_eq (ba : ByteArray) (off : Nat) (h : off + 8 ≤ ba.size) :
+    leWord8At ba off h =
+      beWord8 ba[off+7]! ba[off+6]! ba[off+5]! ba[off+4]!
+              ba[off+3]! ba[off+2]! ba[off+1]! ba[off]! := by
+  unfold leWord8At
+  congr 1 <;> exact (getElem!_pos ba _ (by omega)).symm
+
+/-- Eight bytes as a little-endian value: the machine word read backwards. -/
+theorem toNat_beWord8_reverse (b0 b1 b2 b3 b4 b5 b6 b7 : UInt8) :
+    (beWord8 b7 b6 b5 b4 b3 b2 b1 b0).toNat = decodeLEU [b0, b1, b2, b3, b4, b5, b6, b7] := by
+  rw [toNat_beWord8, ← decodeBEU_reverse]; rfl
+
 /-! ## Fast decoders -/
 
 /-- Big-endian `List UInt8` decoding, eight bytes per bignum operation.  The
@@ -428,17 +452,12 @@ theorem decodeLEUFast.loop_eq (acc k : Nat) (bs : List UInt8) :
     decodeLEUFast.loop acc k bs = acc + (decodeLEU bs <<< k) := by
   induction acc, k, bs using decodeLEUFast.loop.induct with
   | case1 acc k b0 b1 b2 b3 b4 b5 b6 b7 rest ih =>
-      have hchunk : (beWord8 b7 b6 b5 b4 b3 b2 b1 b0).toNat =
-          decodeLEU [b0, b1, b2, b3, b4, b5, b6, b7] := by
-        rw [toNat_beWord8, ← decodeBEU_reverse]; rfl
-      rw [decodeLEUFast.loop, ih, hchunk,
+      rw [decodeLEUFast.loop, ih, toNat_beWord8_reverse,
         show (b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: rest) =
           [b0, b1, b2, b3, b4, b5, b6, b7] ++ rest from rfl,
         decodeLEU_append,
         show ([b0, b1, b2, b3, b4, b5, b6, b7] : List UInt8).length = 8 from rfl,
-        Nat.mul_comm (256 ^ 8) (decodeLEU rest), ← shiftLeft_64,
-        show k + 64 = 64 + k by omega,
-        add_shiftLeft, Nat.shiftLeft_add, Nat.add_assoc]
+        add_shiftLeft, pow256_mul_shiftLeft, Nat.add_assoc]
   | case2 acc k bs hne =>
       rw [decodeLEUFast.loop, decodeLEU_foldr]
       exact hne
@@ -448,37 +467,6 @@ theorem decodeLEUFast.loop_eq (acc k : Nat) (bs : List UInt8) :
   rw [decodeLEUFast, decodeLEUFast.loop_eq]
   simp [Nat.shiftLeft_eq]
 
-/-! ## The `ByteArray` decoders
-
-`decodeLEBytes` and `decodeBEBytes` are already defined as their `List UInt8`
-counterparts applied to `ba.data.toList`, so all they need is to reach the
-chunked decoders — but their bodies were compiled in `Binary.ByteArray`, before
-this module's `@[csimp]` attributes existed, so they still call the unchunked
-ones.  Redirecting them is a one-line definition each.
-
-An earlier draft instead gave them index-based loops that avoided
-`ByteArray.data`, an `@[extern]` conversion that copies the packed bytes into a
-boxed `Array UInt8`.  Measured against the chunked list decoder those loops
-were *six times slower*: they went back to one bignum multiply-and-add per
-byte, which costs far more than the copy saves.  Skipping the copy is worth
-doing, but only on top of chunking, not instead of it. -/
-
-/-- Big-endian `ByteArray` decoding via the chunked list decoder. -/
-def decodeBEBytesFast (ba : ByteArray) : Nat := decodeBEUFast ba.data.toList
-
-/-- Little-endian `ByteArray` decoding via the chunked list decoder. -/
-def decodeLEBytesFast (ba : ByteArray) : Nat := decodeLEUFast ba.data.toList
-
-@[csimp] theorem decodeBEBytes_eq_fast : @decodeBEBytes = @decodeBEBytesFast := by
-  funext ba
-  show decodeBEU ba.data.toList = decodeBEUFast ba.data.toList
-  rw [decodeBEU_eq_fast]
-
-@[csimp] theorem decodeLEBytes_eq_fast : @decodeLEBytes = @decodeLEBytesFast := by
-  funext ba
-  show decodeLEU ba.data.toList = decodeLEUFast ba.data.toList
-  rw [decodeLEU_eq_fast]
-
 /-! ## Windowed `ByteArray` reads
 
 `decodeBEBytesFrom ba off len` is specified by slicing — `drop off`, then
@@ -486,11 +474,11 @@ def decodeLEBytesFast (ba : ByteArray) : Nat := decodeLEUFast ba.data.toList
 into a boxed `Array UInt8` and then allocates a cons cell per byte, and a
 caller decoding many fields out of one buffer pays that per field.
 
-The implementation below never mentions the list.  It walks the window by
-index with `ba[i]!`, eight bytes per bignum operation exactly as the
-whole-buffer decoders do, and falls back to a byte loop for the last
-fewer-than-eight.  What made the earlier index-based attempt slow (recorded
-above) was going *unchunked*, not the indexing. -/
+The implementations below walk the window by index instead, eight bytes per
+bignum operation as the list decoders do, with a byte loop for the last
+fewer-than-eight.  The window is clamped to the buffer once, so a chunk is read
+with its bound proved rather than re-tested per byte.  Each step is the splitting
+law of the specification, `decodeBEBytesFrom_add` / `decodeLEBytesFrom_add`. -/
 
 /-- One byte off the front of a window, as an indexed read. -/
 theorem window_peel (ba : ByteArray) (i len : Nat) (h : i < ba.size) :
@@ -501,109 +489,168 @@ theorem window_peel (ba : ByteArray) (i len : Nat) (h : i < ba.size) :
   rw [List.drop_eq_getElem_cons hl, List.take_succ_cons, getElem!_pos ba i h]
   rfl
 
+/-- A window that ends inside the buffer has exactly the length it asks for. -/
+theorem window_length (ba : ByteArray) (i len : Nat) (h : i + len ≤ ba.size) :
+    ((ba.data.toList.drop i).take len).length = len := by
+  rw [List.length_take, List.length_drop, ← ByteArray.size_eq_toList_length]
+  omega
+
+/-- A window clamped to the buffer is the window `take` already gives. -/
+theorem window_clamp (ba : ByteArray) (off len : Nat) :
+    (ba.data.toList.drop off).take (min (off + len) ba.size - off) =
+      (ba.data.toList.drop off).take len := by
+  rw [List.take_eq_take_iff, List.length_drop, ← ByteArray.size_eq_toList_length]
+  omega
+
+/-- An eight-byte window, byte by byte. -/
+theorem window_eight (ba : ByteArray) (i : Nat) (h : i + 8 ≤ ba.size) :
+    (ba.data.toList.drop i).take 8 =
+      [ba[i]!, ba[i+1]!, ba[i+2]!, ba[i+3]!, ba[i+4]!, ba[i+5]!, ba[i+6]!, ba[i+7]!] := by
+  simp (disch := omega) only [window_peel, List.take_zero]
+
+/-! ### big-endian -/
+
+/-- Splitting law: the front of a window is shifted past the rest. -/
+theorem decodeBEBytesFrom_add (ba : ByteArray) (off a b : Nat) (h : off + a + b ≤ ba.size) :
+    decodeBEBytesFrom ba off (a + b) =
+      decodeBEBytesFrom ba off a * 256 ^ b + decodeBEBytesFrom ba (off + a) b := by
+  rw [decodeBEBytesFrom, List.take_add, List.drop_drop, decodeBEU_append, window_length ba _ b h]
+  rfl
+
+theorem decodeBEBytesFrom_one (ba : ByteArray) (i : Nat) (h : i < ba.size) :
+    decodeBEBytesFrom ba i 1 = (ba[i]!).toNat := by
+  rw [decodeBEBytesFrom, window_peel ba i 0 h]
+  simp [decodeBEU, uint8ToNats, decodeBE, decodeLE]
+
+theorem decodeBEBytesFrom_eight (ba : ByteArray) (off : Nat) (h : off + 8 ≤ ba.size) :
+    decodeBEBytesFrom ba off 8 = (beWord8At ba off h).toNat := by
+  rw [decodeBEBytesFrom, window_eight ba off h, beWord8At_eq, toNat_beWord8]
+
 /-- The tail of a window: fewer than eight bytes, one bignum step each. -/
 def decodeBEFromFast.byteLoop (ba : ByteArray) (acc : Nat) (i stop : Nat) : Nat :=
   if i < stop then byteLoop ba (acc * 256 + (ba[i]!).toNat) (i + 1) stop else acc
 termination_by stop - i
 
 /-- The window walked eight bytes at a time, then the short tail. -/
-def decodeBEFromFast.loop (ba : ByteArray) (acc : Nat) (i stop : Nat) : Nat :=
-  if i + 8 ≤ stop then
-    loop ba ((acc <<< 64) +
-        (beWord8 ba[i]! ba[i+1]! ba[i+2]! ba[i+3]!
-                 ba[i+4]! ba[i+5]! ba[i+6]! ba[i+7]!).toNat)
-      (i + 8) stop
+def decodeBEFromFast.loop (ba : ByteArray) (acc : Nat) (i stop : Nat) (hs : stop ≤ ba.size) :
+    Nat :=
+  if h : i + 8 ≤ stop then
+    loop ba ((acc <<< 64) + (beWord8At ba i (by omega)).toNat) (i + 8) stop hs
   else byteLoop ba acc i stop
 termination_by stop - i
 
-/-- Big-endian windowed read with no slicing.  The window is clamped to the
-buffer, which is what `take` does to the specification's slice. -/
+/-- Big-endian windowed read. -/
 def decodeBEBytesFromFast (ba : ByteArray) (off len : Nat) : Nat :=
-  decodeBEFromFast.loop ba 0 off (min (off + len) ba.size)
-
-/-- A window that ends inside the buffer has exactly the length it asks for. -/
-theorem window_length (ba : ByteArray) (i stop : Nat) (hs : stop ≤ ba.size) :
-    ((ba.data.toList.drop i).take (stop - i)).length = stop - i := by
-  rw [List.length_take, List.length_drop, ← ByteArray.size_eq_toList_length]
-  omega
-
-/-- The byte loop is the specification's left fold over the window.  Stated
-with a fuel bound so the induction is on a decreasing measure. -/
-theorem decodeBEFromFast.byteLoop_eq_aux (ba : ByteArray) (hs : stop ≤ ba.size) :
-    ∀ (fuel acc i : Nat), stop - i ≤ fuel →
-      byteLoop ba acc i stop =
-        ((ba.data.toList.drop i).take (stop - i)).foldl (fun acc b => acc * 256 + b.toNat) acc := by
-  intro fuel
-  induction fuel with
-  | zero =>
-      intro acc i hf
-      rw [byteLoop, ite_eq_right (by omega), show stop - i = 0 by omega, List.take_zero, List.foldl_nil]
-  | succ n ih =>
-      intro acc i hf
-      by_cases h : i < stop
-      · rw [byteLoop, ite_eq_left h, show stop - i = (stop - (i + 1)) + 1 by omega,
-          window_peel ba i _ (by omega), List.foldl_cons, ih _ (i + 1) (by omega)]
-      · rw [byteLoop, ite_eq_right h, show stop - i = 0 by omega, List.take_zero, List.foldl_nil]
+  decodeBEFromFast.loop ba 0 off (min (off + len) ba.size) (Nat.min_le_right _ _)
 
 theorem decodeBEFromFast.byteLoop_eq (ba : ByteArray) (hs : stop ≤ ba.size) (acc i : Nat) :
-    byteLoop ba acc i stop =
-      ((ba.data.toList.drop i).take (stop - i)).foldl (fun acc b => acc * 256 + b.toNat) acc :=
-  byteLoop_eq_aux ba hs (stop - i) acc i (Nat.le_refl _)
-
-/-- Eight bytes of the window, split off the front. -/
-theorem window_chunk8 (ba : ByteArray) (i stop : Nat) (h8 : i + 8 ≤ stop) (hs : stop ≤ ba.size) :
-    (ba.data.toList.drop i).take (stop - i) =
-      [ba[i]!, ba[i+1]!, ba[i+2]!, ba[i+3]!, ba[i+4]!, ba[i+5]!, ba[i+6]!, ba[i+7]!] ++
-        (ba.data.toList.drop (i + 8)).take (stop - (i + 8)) := by
-  have e : ∀ k, k < 8 → i + k < ba.size := fun k hk => by omega
-  rw [show stop - i = (stop - (i + 8)) + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 by omega]
-  rw [window_peel ba i _ (e 0 (by omega))]
-  rw [window_peel ba (i + 1) _ (e 1 (by omega))]
-  rw [window_peel ba (i + 1 + 1) _ (e 2 (by omega))]
-  rw [window_peel ba (i + 1 + 1 + 1) _ (e 3 (by omega))]
-  rw [window_peel ba (i + 1 + 1 + 1 + 1) _ (e 4 (by omega))]
-  rw [window_peel ba (i + 1 + 1 + 1 + 1 + 1) _ (e 5 (by omega))]
-  rw [window_peel ba (i + 1 + 1 + 1 + 1 + 1 + 1) _ (e 6 (by omega))]
-  rw [window_peel ba (i + 1 + 1 + 1 + 1 + 1 + 1 + 1) _ (e 7 (by omega))]
-  rfl
-
-theorem decodeBEFromFast.loop_eq_aux (ba : ByteArray) (hs : stop ≤ ba.size) :
-    ∀ (fuel acc i : Nat), stop - i ≤ fuel →
-      loop ba acc i stop =
-        acc * 256 ^ (stop - i) + decodeBEU ((ba.data.toList.drop i).take (stop - i)) := by
-  intro fuel
-  induction fuel with
-  | zero =>
-      intro acc i hf
-      rw [loop, ite_eq_right (by omega), byteLoop_eq ba hs, decodeBEU_foldl,
-        window_length ba i stop hs]
-  | succ n ih =>
-      intro acc i hf
-      by_cases h : i + 8 ≤ stop
-      · have hlen : (ba.data.toList.drop (i + 8)).length = ba.size - (i + 8) := by
-          rw [List.length_drop, ← ByteArray.size_eq_toList_length]
-        rw [loop, ite_eq_left h, ih _ (i + 8) (by omega), window_chunk8 ba i stop h hs,
-          decodeBEU_append, toNat_beWord8, shiftLeft_64, List.length_take, hlen,
-          show min (stop - (i + 8)) (ba.size - (i + 8)) = stop - (i + 8) by omega,
-          show stop - i = 8 + (stop - (i + 8)) by omega, Nat.pow_add,
-          Nat.add_mul, Nat.mul_assoc, Nat.add_assoc]
-      · rw [loop, ite_eq_right h, byteLoop_eq ba hs, decodeBEU_foldl, window_length ba i stop hs]
+    byteLoop ba acc i stop = acc * 256 ^ (stop - i) + decodeBEBytesFrom ba i (stop - i) := by
+  induction acc, i using decodeBEFromFast.byteLoop.induct ba stop with
+  | case1 acc i h ih =>
+      rw [byteLoop, ite_eq_left h, ih, show stop - i = 1 + (stop - (i + 1)) by omega,
+        decodeBEBytesFrom_add ba i 1 _ (by omega), decodeBEBytesFrom_one ba i (by omega),
+        Nat.pow_add, Nat.pow_one, Nat.add_mul, Nat.mul_assoc, Nat.add_assoc]
+  | case2 acc i h =>
+      rw [byteLoop, ite_eq_right h, show stop - i = 0 by omega, Nat.pow_zero, Nat.mul_one]
+      rfl
 
 theorem decodeBEFromFast.loop_eq (ba : ByteArray) (hs : stop ≤ ba.size) (acc i : Nat) :
-    loop ba acc i stop =
-      acc * 256 ^ (stop - i) + decodeBEU ((ba.data.toList.drop i).take (stop - i)) :=
-  loop_eq_aux ba hs (stop - i) acc i (Nat.le_refl _)
+    loop ba acc i stop hs = acc * 256 ^ (stop - i) + decodeBEBytesFrom ba i (stop - i) := by
+  induction acc, i using decodeBEFromFast.loop.induct ba stop hs with
+  | case1 acc i h ih =>
+      rw [loop, dite_eq_left h, ih, show stop - i = 8 + (stop - (i + 8)) by omega,
+        decodeBEBytesFrom_add ba i 8 _ (by omega), decodeBEBytesFrom_eight ba i (by omega),
+        shiftLeft_64, Nat.pow_add, Nat.add_mul, Nat.mul_assoc, Nat.add_assoc]
+  | case2 acc i h => rw [loop, dite_eq_right h, byteLoop_eq ba hs]
 
 @[csimp] theorem decodeBEBytesFrom_eq_fast : @decodeBEBytesFrom = @decodeBEBytesFromFast := by
   funext ba off len
   rw [decodeBEBytesFromFast, decodeBEFromFast.loop_eq ba (Nat.min_le_right _ _),
-    Nat.zero_mul, Nat.zero_add, decodeBEBytesFrom]
-  congr 1
-  have hlen : (ba.data.toList.drop off).length = ba.size - off := by
-    rw [List.length_drop, ← ByteArray.size_eq_toList_length]
-  rcases Nat.le_total (off + len) ba.size with h | h
-  · rw [show min (off + len) ba.size = off + len by omega, show off + len - off = len by omega]
-  · rw [show min (off + len) ba.size = ba.size by omega,
-      List.take_of_length_le (by omega), List.take_of_length_le (by omega)]
+    Nat.zero_mul, Nat.zero_add]
+  exact congrArg decodeBEU (window_clamp ba off len).symm
+
+/-! ### little-endian
+
+The same walk from the least significant end: `k` is the bit offset of the
+chunk being read, as in `decodeLEUFast.loop`. -/
+
+/-- Splitting law: the rest of a window is shifted past its front. -/
+theorem decodeLEBytesFrom_add (ba : ByteArray) (off a b : Nat) (h : off + a ≤ ba.size) :
+    decodeLEBytesFrom ba off (a + b) =
+      decodeLEBytesFrom ba off a + 256 ^ a * decodeLEBytesFrom ba (off + a) b := by
+  rw [decodeLEBytesFrom, List.take_add, List.drop_drop, decodeLEU_append, window_length ba _ a h]
+  rfl
+
+theorem decodeLEBytesFrom_one (ba : ByteArray) (i : Nat) (h : i < ba.size) :
+    decodeLEBytesFrom ba i 1 = (ba[i]!).toNat := by
+  rw [decodeLEBytesFrom, window_peel ba i 0 h]
+  simp [decodeLEU, uint8ToNats, decodeLE]
+
+theorem decodeLEBytesFrom_eight (ba : ByteArray) (off : Nat) (h : off + 8 ≤ ba.size) :
+    decodeLEBytesFrom ba off 8 = (leWord8At ba off h).toNat := by
+  rw [decodeLEBytesFrom, window_eight ba off h, leWord8At_eq, toNat_beWord8_reverse]
+
+def decodeLEFromFast.byteLoop (ba : ByteArray) (acc k : Nat) (i stop : Nat) : Nat :=
+  if i < stop then byteLoop ba (acc + ((ba[i]!).toNat <<< k)) (k + 8) (i + 1) stop else acc
+termination_by stop - i
+
+def decodeLEFromFast.loop (ba : ByteArray) (acc k : Nat) (i stop : Nat) (hs : stop ≤ ba.size) :
+    Nat :=
+  if h : i + 8 ≤ stop then
+    loop ba (acc + ((leWord8At ba i (by omega)).toNat <<< k)) (k + 64) (i + 8) stop hs
+  else byteLoop ba acc k i stop
+termination_by stop - i
+
+/-- Little-endian windowed read. -/
+def decodeLEBytesFromFast (ba : ByteArray) (off len : Nat) : Nat :=
+  decodeLEFromFast.loop ba 0 0 off (min (off + len) ba.size) (Nat.min_le_right _ _)
+
+theorem decodeLEFromFast.byteLoop_eq (ba : ByteArray) (hs : stop ≤ ba.size) (acc k i : Nat) :
+    byteLoop ba acc k i stop = acc + (decodeLEBytesFrom ba i (stop - i) <<< k) := by
+  induction acc, k, i using decodeLEFromFast.byteLoop.induct ba stop with
+  | case1 acc k i h ih =>
+      rw [byteLoop, ite_eq_left h, ih, show stop - i = 1 + (stop - (i + 1)) by omega,
+        decodeLEBytesFrom_add ba i 1 _ (by omega), decodeLEBytesFrom_one ba i (by omega),
+        add_shiftLeft, pow256_mul_shiftLeft, Nat.add_assoc]
+  | case2 acc k i h =>
+      rw [byteLoop, ite_eq_right h, show stop - i = 0 by omega,
+        show decodeLEBytesFrom ba i 0 = 0 from rfl, Nat.zero_shiftLeft, Nat.add_zero]
+
+theorem decodeLEFromFast.loop_eq (ba : ByteArray) (hs : stop ≤ ba.size) (acc k i : Nat) :
+    loop ba acc k i stop hs = acc + (decodeLEBytesFrom ba i (stop - i) <<< k) := by
+  induction acc, k, i using decodeLEFromFast.loop.induct ba stop hs with
+  | case1 acc k i h ih =>
+      rw [loop, dite_eq_left h, ih, show stop - i = 8 + (stop - (i + 8)) by omega,
+        decodeLEBytesFrom_add ba i 8 _ (by omega), decodeLEBytesFrom_eight ba i (by omega),
+        add_shiftLeft, pow256_mul_shiftLeft, Nat.add_assoc]
+  | case2 acc k i h => rw [loop, dite_eq_right h, byteLoop_eq ba hs]
+
+@[csimp] theorem decodeLEBytesFrom_eq_fast : @decodeLEBytesFrom = @decodeLEBytesFromFast := by
+  funext ba off len
+  rw [decodeLEBytesFromFast, decodeLEFromFast.loop_eq ba (Nat.min_le_right _ _),
+    Nat.zero_add, Nat.shiftLeft_zero]
+  exact congrArg decodeLEU (window_clamp ba off len).symm
+
+/-! ## The `ByteArray` decoders
+
+A whole buffer is the window at offset `0`, so `decodeBEBytes` and
+`decodeLEBytes` run the windowed readers and never touch `ByteArray.data` —
+an `@[extern]` conversion that copies the packed bytes into a boxed
+`Array UInt8`.  It pays only because the walk is chunked: a byte at a time, the
+bignum steps cost more than the copy saves. -/
+
+/-- Big-endian `ByteArray` decoding: the window over the whole buffer. -/
+def decodeBEBytesFast (ba : ByteArray) : Nat := decodeBEBytesFromFast ba 0 ba.size
+
+/-- Little-endian `ByteArray` decoding: the window over the whole buffer. -/
+def decodeLEBytesFast (ba : ByteArray) : Nat := decodeLEBytesFromFast ba 0 ba.size
+
+@[csimp] theorem decodeBEBytes_eq_fast : @decodeBEBytes = @decodeBEBytesFast := by
+  funext ba
+  rw [decodeBEBytesFast, ← decodeBEBytesFrom_eq_fast, decodeBEBytesFrom_zero]
+
+@[csimp] theorem decodeLEBytes_eq_fast : @decodeLEBytes = @decodeLEBytesFast := by
+  funext ba
+  rw [decodeLEBytesFast, ← decodeLEBytesFrom_eq_fast, decodeLEBytesFrom_zero]
 
 end Binary

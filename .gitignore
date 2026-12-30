@@ -1,7 +1,6 @@
 # ─── Lake build artifacts ──────────────────────────────────────────────────────
 build/
 .lake/
-lake-manifest.json
 
 # ─── Lean 3 legacy (if you upgrade) ────────────────────────────────────────────
 _target/

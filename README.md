@@ -4,7 +4,7 @@ Endianness encoding/decoding with **machine-checked proofs** of all core
 properties — fixed-width, minimal-length, and two's-complement signed. Written
 against the Lean 4 core library only — **no mathlib dependency**.
 
-- Toolchain: `leanprover/lean4:v4.33.0`
+- Toolchain: `leanprover/lean4:v4.37.0`
 - Build: `lake build` (zero `sorry`; includes examples and computation-checked instances)
 
 ## Project layout
@@ -38,7 +38,7 @@ binary/
 | `Fixed` | `UInt16/32/64 ↔ List UInt8` | fixed-width codecs |
 | `Minimal` | all three | shortest BE encoding of a `Nat`; width computed, not given |
 | `Signed` | all three | two's-complement BE codec for `Int` |
-| `UInt256` | `UInt256 ↔ List UInt8` / `ByteArray` | 256-bit word (EVM), wraps `BitVec 256` |
+| `UInt256` | `UInt256 ↔ List UInt8` / `ByteArray` | 256-bit word (EVM), four `UInt64` limbs; `BitVec 256` is its denotation |
 
 Encoding semantics: `encodeBE len n` / `encodeLE len n` produce exactly `len`
 bytes; when `n ≥ 256^len` the value is truncated (i.e. `n mod 256^len` is
@@ -46,94 +46,52 @@ encoded), so roundtrip theorems take `n < 256^len` as their hypothesis.
 
 ## Performance (`Binary.Fast`)
 
-The definitions above are layered for the proofs: `encodeBEU` is `encodeBE`
-mapped into `UInt8`, `encodeBE` is `encodeLE` reversed, `encodeBEBytes` is
-`encodeBEU` packed into a `ByteArray`.  That is the right shape for reasoning
-and the wrong shape for running.
+The definitions are layered for the proofs, and run as written they cost a
+bignum operation per byte.  `Binary.Fast` gives each codec an implementation that
+works eight bytes at a time and registers it with `@[csimp]` on the strength of
+an ordinary theorem.  So **the definitions and all their theorems are
+untouched**, callers need no code changes, and nothing is added to the trusted
+base.  The module's header has the argument.
 
-The dominant cost is not the intermediate lists — it is `encodeLE`'s digit
-recursion, `(n % 256) :: encodeLE len (n / 256)`.  For a full-width 32-byte
-word, each `/` and `%` is a GMP call that allocates, so one word costs 32 of
-them.  Decoding mirrors it: one bignum multiply-and-add per byte.
-
-`Binary.Fast` peels **eight bytes at a time** instead.  `UInt64.ofNat n` takes
-the low 64 bits into a machine word (no allocation), those eight bytes are
-produced or consumed with `UInt64` shifts and multiplies (free), and a single
-`n >>> 64` advances to the next chunk — 4 bignum operations per 32-byte word
-instead of 32.
-
-Every fast implementation is registered with `@[csimp]` on the strength of an
-ordinary theorem (`encodeBEU_eq_fast : @encodeBEU = @encodeBEUFast` and so on),
-so **the definitions and all their theorems are untouched** and callers need no
-code changes. Nothing is added to the trusted base: deleting the `@[csimp]`
-attributes would change performance and nothing else.
-
-Measured by `lake build bench && ./.lake/build/bin/bench` in a foreground
-shell, one full-width 32-byte word, Apple M4 Max, compiled (`ref` is the
-layered pipeline written out so `@[csimp]` cannot rewrite it).  Each row
-discards a warmup pass and reports the fastest of five:
+Measured by `lake build bench && ./.lake/build/bin/bench` on an Apple M4 Max, one
+full-width 32-byte word (`ref` is the definition written out so `@[csimp]` cannot
+rewrite it):
 
 | codec | ref | now | speedup |
 |---|---|---|---|
-| `encodeBEU` | 3732 ns | 655 ns | 5.7× |
-| `encodeLEU` | 3706 ns | 673 ns | 5.5× |
-| `encodeBEBytes` | 3728 ns | 502 ns | 7.4× |
-| `encodeLEBytes` | 3734 ns | 472 ns | 7.9× |
-| `decodeBEU` | 5639 ns | 723 ns | 7.8× |
-| `decodeLEU` | 5748 ns | 1031 ns | 5.6× |
-| `decodeBEBytes` | 5715 ns | 970 ns | 5.9× |
-| `decodeLEBytes` | 5802 ns | 1138 ns | 5.1× |
+| `encodeBEU` | 3924 ns | 615 ns | 6.4× |
+| `encodeLEU` | 3898 ns | 641 ns | 6.1× |
+| `encodeBEBytes` | 4049 ns | 489 ns | 8.3× |
+| `encodeLEBytes` | 3983 ns | 484 ns | 8.2× |
+| `decodeBEU` | 5867 ns | 744 ns | 7.9× |
+| `decodeLEU` | 5925 ns | 1201 ns | 4.9× |
+| `decodeBEBytes` | 5848 ns | 758 ns | 7.7× |
+| `decodeLEBytes` | 6040 ns | 1013 ns | 6.0× |
 
-The absolute figures are scheduling-context dependent: run under a QoS clamp
-of `utility` — CI runners, background agents — every row including the
-baseline reads 15–20% slower, uniformly, so compare only within one context.
-The speedup column is unaffected.
+About 212 ns of each encode row is the benchmark's own loop, one bignum add.
+Values below `2 ^ 63` are unboxed and never took the bignum path, so they see
+little change.  A background or CI process reads every row 15–20% slower,
+uniformly: compare figures only within one run.
 
-Roughly 225 ns of every row is the benchmark's own loop (one bignum add per
-iteration, to defeat the compiler's closed-term caching); net of it the codecs
-are 6–14× faster, the `ByteArray` encoders gaining most and the little-endian
-decoders least.  Values below `2 ^ 63` are unboxed and never took the bignum
-path, so short widths and small values see little change — the gain is exactly
-where real EVM data lives: hashes, addresses and token amounts.
+Reading every 32-byte word out of one buffer:
 
-Two facts carry the whole chunking argument.  They are ordinary statements
-about the specification, so they live in `Binary.Core` (with `Binary.UInt8`
-liftings) rather than in `Fast`:
+| buffer | ref | now |
+|---|---|---|
+| 16 words | 2942 ns/word | 67 ns/word |
+| 128 words | 22310 ns/word | 26 ns/word |
 
-```lean4
-theorem encodeLE_add (a b n : Nat) :
-    encodeLE (a + b) n = encodeLE a n ++ encodeLE b (n / 256 ^ a)
+`ref` grows with the buffer because each window re-walks it from the front.
 
-theorem encodeLE_mod_of_dvd {len m n : Nat} (h : 256 ^ len ∣ m) :
-    encodeLE len (n % m) = encodeLE len n
-```
+The swap only reaches modules compiled with `Binary.Fast` in scope, which
+`import Binary` brings.  A module that imports only `Binary.ByteArray` silently
+gets the reference pipeline; the bench's `encodeBEMinBytes` and
+`encodeTwosBEBytes` rows measure that gap.
 
-The first says a fixed-width encoding may be computed in pieces; the second
-says the low `len` bytes only depend on `n` modulo anything `256 ^ len`
-divides — which is what makes it sound to read a chunk out of a truncating
-`UInt64`.
+### `UInt256` on limbs
 
-`@[csimp]` rewrites calls in modules compiled *after* the attribute is in
-scope, so `Binary.Fast` is imported by `Binary.Fixed`, `Binary.UInt256`,
-`Binary.Minimal` and `Binary.Signed` rather than the other way round;
-anything downstream of those gets the fast code too.
-
-This is load-bearing, not tidiness: a module that builds on the codecs but
-imports only `Binary.ByteArray` compiles against the *reference* pipeline
-and silently forfeits the whole speedup — `encodeBEMinBytes` on a full-width
-word measured 5162 ns/op that way against 953 ns/op with `Binary.Fast` in
-scope, for identical work.  The bench measures exactly this pair of
-regressions (`encodeBEMinBytes` and `encodeTwosBEBytes`, `ref` against
-`now`), so the ratio is reproducible with `lake build bench`.
-
-### Remaining
-
-`decodeLEBytes`/`decodeBEBytes` reach the chunked decoders through
-`ByteArray.data`, an `@[extern]` conversion that copies the packed bytes into
-a boxed `Array UInt8`.  Chunking the `ByteArray` index loop directly would
-save the copy.  (An index loop that saved the copy but decoded byte-at-a-time
-was tried and was six times *slower* — the copy is cheap next to the bignum
-arithmetic.)
+`&&&`, `|||` and `^^^` cost about 10 ns each, `*` 14, `+` 36 and `-` 66.
+The shifts, the `Nat` and `Int` conversions and the byte-list codecs still go
+through a bignum.
 
 ## Theorem index
 
@@ -184,8 +142,8 @@ Windowed reads for decoding a field out of a larger buffer:
 the value of the `len` bytes at offset `off`, specified by `drop`/`take` so
 they compose with the list theory, and clamped to the buffer exactly as
 `take` clamps.  `decodeBEBytesFrom_zero` / `decodeLEBytesFrom_zero` recover
-the whole-buffer decoders.  `Binary.Fast` implements the big-endian one by
-index, so a reader that walks many fields of one buffer never slices it.
+the whole-buffer decoders.  `Binary.Fast` implements both by index, so a
+reader that walks many fields of one buffer never slices it.
 
 ### Fast layer (`Binary.Fast`)
 
@@ -198,21 +156,15 @@ The window: `two_pow_64_eq`, `shiftRight_64`, `shiftLeft_64`,
 Machine-word chunks: `leChunk_eq`, `beChunk_eq`, `pushLEChunk_eq`,
 `pushLELimb_eq`, `pushBEChunk_eq`, `pushBELimb_eq`, `toNat_foldl_beWordStep`,
 `toNat_beWord8`.
-Windowed reads: `window_peel`, `window_length`, `window_chunk8`,
-`decodeBEFromFast.byteLoop_eq`, `decodeBEFromFast.loop_eq`.
+Windowed reads: `window_peel`, `window_length`, `window_clamp`, `window_eight`;
+the splitting laws `decodeBEBytesFrom_add` / `decodeLEBytesFrom_add`, with
+`…_one` and `…_eight` for the two steps the loops take (`beWord8At` /
+`leWord8At` read eight bytes as one machine word);
+`decodeBEFromFast.loop_eq` / `decodeLEFromFast.loop_eq`.
 The `@[csimp]` bridges: `encodeLEU_eq_fast`, `encodeBEU_eq_fast`,
 `encodeLEBytes_eq_fast`, `encodeBEBytes_eq_fast`, `decodeLEU_eq_fast`,
 `decodeBEU_eq_fast`, `decodeLEBytes_eq_fast`, `decodeBEBytes_eq_fast`,
-`decodeBEBytesFrom_eq_fast`.
-
-Reading every 32-byte word out of one buffer, compiled (`ref` spells the
-slicing out so `@[csimp]` cannot rewrite it):
-
-    16 words  (512B)    3833 -> 80 ns/word
-    128 words (4096B)  29727 -> 32 ns/word
-
-The `ref` column grows with the buffer because each window re-walks it from
-the front; the windowed read does not.
+`decodeBEBytesFrom_eq_fast`, `decodeLEBytesFrom_eq_fast`.
 
 ### Fixed layer (`Binary.Fixed`)
 
@@ -278,23 +230,21 @@ theory carries over and every layer keeps its `Binary.Fast` implementation.
 `InTwosRange` is required, not decoration: out of range the encoding wraps —
 `decodeTwosBE (encodeTwosBE 1 129) = -127`.
 
-Each layer names its *own* unsigned codec rather than delegating down to the
-`List Nat` one. That is deliberate: `encodeBE`/`decodeBE` carry no `@[csimp]`
-attribute, so layers routed through them compile to the reference pipeline —
-`encodeTwosBEBytes` measured 4879 ns/op that way against 672 ns/op now, for one
-full-width word.
-
 ### UInt256 (`Binary.UInt256`)
 
-A 256-bit unsigned integer (EVM word size) wrapping `BitVec 256`, in the same
-style as core's `UInt8` … `UInt64`.
+A 256-bit unsigned integer (EVM word size) held as four `UInt64` limbs, in the
+same style as core's `UInt8` … `UInt64`.  `toBitVec` is its denotation, and
+every theorem is stated through it or through `toNat`.
 
 - Basics: `UInt256.ofNat`, `UInt256.toNat`, `UInt256.size = 2^256`;
   instances `OfNat` (numerals), `DecidableEq`, `BEq`, `Inhabited`, `Repr`, `ToString`
-- Bridge lemmas: `toNat_lt`, `toNat_ofNat`, `toNat_inj`, `ofNat_toNat`, `toNat_lt_256`
+- Bridge lemmas: `toNat_lt`, `toNat_ofNat`, `toNat_inj`, `ofNat_toNat`, `toNat_lt_256`,
+  and the limb decompositions `toNat_eq_limbs` / `toNat_window_l0` … `l3`
 - Wrap-around arithmetic/bitwise ops via instances: `Add`, `Sub`, `Mul`,
   `AndOp`, `OrOp`, `XorOp`, `Complement`, `HShiftLeft`, `HShiftRight`,
   with `toNat_add` / `toNat_mul` / `toNat_sub`
+- Signed view: `ofInt`, `toInt`, with `toInt_bounds`, `toInt_ofInt_of_bounds`,
+  `toInt_inj`
 - Byte codec (32 bytes): `toBEBytes`, `toLEBytes`, `ofBEBytes`, `ofLEBytes`
 - Roundtrips: `ofBEBytes_toBEBytes`, `ofLEBytes_toLEBytes`,
   `toBEBytes_ofBEBytes` / `toLEBytes_ofLEBytes` (given `bs.length = 32`)
@@ -308,6 +258,10 @@ style as core's `UInt8` … `UInt64`.
   `toLEByteArray_ofLEByteArray` (given `ba.size = 32`),
   `size_toBEByteArray` / `size_toLEByteArray` (`@[simp]`),
   `toNat_ofBEByteArray_of_size` / `toNat_ofLEByteArray_of_size`
+- At an offset: `writeBEAt` / `writeLEAt` into a pre-sized
+  buffer (`writeBEAt_eq` / `writeLEAt_eq`: the encoding spliced in, every other
+  byte unchanged) and `ofBEByteArrayAt` out of one (`toNat_ofBEByteArrayAt`:
+  the windowed read)
 
 ## Usage examples
 
@@ -363,7 +317,7 @@ then `import Binary`.
 ## Building and verifying
 
 ```bash
-elan toolchain install leanprover/lean4:v4.33.0   # if not already installed
+elan toolchain install leanprover/lean4:v4.37.0   # if not already installed
 lake build
 ```
 
