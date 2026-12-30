@@ -90,6 +90,8 @@ gets the reference pipeline; the bench's `encodeBEMinBytes` and
 ### `UInt256` on limbs
 
 `&&&`, `|||`, `^^^` and `+` cost about 10 ns each, `*` 14 and `-` 15.
+Writing a word into a buffer costs about 10 ns at an offset (`writeBEAt`) and 14
+appended (`pushBE`), against 22 by way of `toBEByteArray`.
 The conversions stay on limbs too:
 
 | path | ref | now |

@@ -794,38 +794,18 @@ the roundtrip. -/
     rfl
   · rfl
 
-private theorem byteArray_size_set (ba : ByteArray) (i : Nat) (v : UInt8) (h : i < ba.size) :
-    (ba.set i v h).size = ba.size := by
-  cases ba with
-  | mk data =>
-    simp [ByteArray.set, ByteArray.size, Array.size_set h]
-
 private theorem byteArray_size_uset (ba : ByteArray) (i : USize) (v : UInt8) (h : i.toNat < ba.size) :
     (ba.uset i v h).size = ba.size := by
   cases ba with
   | mk data =>
     simp [ByteArray.uset, ByteArray.size]
 
-/-- The byte at `off + k` is in bounds whenever the whole eight-byte span is. -/
-private theorem uset_lt_of_le {ba : ByteArray} {off : USize} {k : Nat} (hk : k < 8)
-    (h : off.toNat + 8 ≤ ba.size) :
-    (off + USize.ofNat k).toNat < ba.size := by
+/-- Wrapping only lowers a `USize` sum, so an in-bounds proof about the `Nat`
+sum covers it. -/
+private theorem usize_toNat_add_le (off : USize) (k : Nat) :
+    (off + USize.ofNat k).toNat ≤ off.toNat + k := by
   rw [USize.toNat_add, USize.toNat_ofNat']
-  have hkmod : k % 2 ^ System.Platform.numBits ≤ k := Nat.mod_le _ _
-  have hk' : k % 2 ^ System.Platform.numBits < 8 := Nat.lt_of_le_of_lt hkmod hk
-  have hlt : off.toNat + k % 2 ^ System.Platform.numBits < ba.size := by omega
-  exact Nat.lt_of_le_of_lt (Nat.mod_le _ _) hlt
-
-/-- The limb at `off + 8*k` stays in bounds whenever the whole word span does. -/
-private theorem usize_add8_ok {ba : ByteArray} {off : USize} {k : Nat} (hk : k < 4)
-    (h : off.toNat + 32 ≤ ba.size) :
-    (off + USize.ofNat (8 * k)).toNat + 8 ≤ ba.size := by
-  rw [USize.toNat_add, USize.toNat_ofNat']
-  have hmod : (off.toNat + (8 * k) % 2 ^ System.Platform.numBits)
-      % 2 ^ System.Platform.numBits ≤ off.toNat + (8 * k) % 2 ^ System.Platform.numBits :=
-    Nat.mod_le _ _
-  have hk' : (8 * k) % 2 ^ System.Platform.numBits ≤ 8 * k := Nat.mod_le _ _
-  omega
+  exact Nat.le_trans (Nat.mod_le _ _) (Nat.add_le_add_left (Nat.mod_le _ _) _)
 
 /-- One unchecked `uset` inside an eight-byte span, carrying the size proof
 forward so the next store does not have to re-prove it. -/
@@ -833,16 +813,10 @@ forward so the next store does not have to re-prove it. -/
 private def usetSpan (ba ba0 : ByteArray) (off : USize) (k : Nat) (hk : k < 8) (v : UInt8)
     (h0 : off.toNat + 8 ≤ ba0.size) (h : ba.size = ba0.size) :
     { ba' : ByteArray // ba'.size = ba0.size } :=
-  ⟨ba.uset (off + USize.ofNat k) v
-      (by rw [h]; simpa using uset_lt_of_le hk h0),
-   by rw [byteArray_size_uset ba (off + USize.ofNat k) v
-      (by rw [h]; simpa using uset_lt_of_le hk h0), h]⟩
+  ⟨ba.uset (off + USize.ofNat k) v (by have := usize_toNat_add_le off k; omega),
+   by rw [byteArray_size_uset, h]⟩
 
-@[simp] private theorem usetSpan_size (ba ba0 : ByteArray) (off : USize) (k : Nat) (hk : k < 8)
-    (v : UInt8) (h0 : off.toNat + 8 ≤ ba0.size) (h : ba.size = ba0.size) :
-    (usetSpan ba ba0 off k hk v h0 h).1.size = ba0.size :=
-  (usetSpan ba ba0 off k hk v h0 h).2
-
+/-- Eight bytes stored at consecutive offsets from `off`, unchecked. -/
 private def write8At (ba : ByteArray) (off : USize) (b0 b1 b2 b3 b4 b5 b6 b7 : UInt8)
     (h : off.toNat + 8 ≤ ba.size) : ByteArray :=
   let s1 := usetSpan ba ba off 0 (by omega) b0 h (by rfl)
@@ -855,29 +829,42 @@ private def write8At (ba : ByteArray) (off : USize) (b0 b1 b2 b3 b4 b5 b6 b7 : U
   (usetSpan s7.1 ba off 7 (by omega) b7 h s7.2).1
 
 private theorem write8At_size (ba : ByteArray) (off : USize) (b0 b1 b2 b3 b4 b5 b6 b7 : UInt8)
-    (h : off.toNat + 8 ≤ ba.size) : (write8At ba off b0 b1 b2 b3 b4 b5 b6 b7 h).size = ba.size := by
-  unfold write8At
-  simp [usetSpan_size]
+    (h : off.toNat + 8 ≤ ba.size) : (write8At ba off b0 b1 b2 b3 b4 b5 b6 b7 h).size = ba.size :=
+  (usetSpan _ ba off 7 _ b7 h _).2
 
+/-- Write one limb's eight bytes into `ba` at `off`, most significant first. -/
 def writeBELimbAt (x : UInt64) (ba : ByteArray) (off : USize) (h : off.toNat + 8 ≤ ba.size) : ByteArray :=
   write8At ba off (x >>> 56).toUInt8 (x >>> 48).toUInt8 (x >>> 40).toUInt8
     (x >>> 32).toUInt8 (x >>> 24).toUInt8 (x >>> 16).toUInt8 (x >>> 8).toUInt8 (x >>> 0).toUInt8 h
 
 private theorem writeBELimbAt_size (x : UInt64) (ba : ByteArray) (off : USize) (h : off.toNat + 8 ≤ ba.size) :
-    (writeBELimbAt x ba off h).size = ba.size := by
-  unfold writeBELimbAt
-  exact write8At_size ba off (x >>> 56).toUInt8 (x >>> 48).toUInt8 (x >>> 40).toUInt8
-    (x >>> 32).toUInt8 (x >>> 24).toUInt8 (x >>> 16).toUInt8 (x >>> 8).toUInt8 (x >>> 0).toUInt8 h
+    (writeBELimbAt x ba off h).size = ba.size :=
+  write8At_size ba off _ _ _ _ _ _ _ _ h
 
+/-- Write one limb's eight bytes into `ba` at `off`, least significant first. -/
 def writeLELimbAt (x : UInt64) (ba : ByteArray) (off : USize) (h : off.toNat + 8 ≤ ba.size) : ByteArray :=
   write8At ba off (x >>> 0).toUInt8 (x >>> 8).toUInt8 (x >>> 16).toUInt8
     (x >>> 24).toUInt8 (x >>> 32).toUInt8 (x >>> 40).toUInt8 (x >>> 48).toUInt8 (x >>> 56).toUInt8 h
 
 private theorem writeLELimbAt_size (x : UInt64) (ba : ByteArray) (off : USize) (h : off.toNat + 8 ≤ ba.size) :
-    (writeLELimbAt x ba off h).size = ba.size := by
-  unfold writeLELimbAt
-  exact write8At_size ba off (x >>> 0).toUInt8 (x >>> 8).toUInt8 (x >>> 16).toUInt8
-    (x >>> 24).toUInt8 (x >>> 32).toUInt8 (x >>> 40).toUInt8 (x >>> 48).toUInt8 (x >>> 56).toUInt8 h
+    (writeLELimbAt x ba off h).size = ba.size :=
+  write8At_size ba off _ _ _ _ _ _ _ _ h
+
+/-- Four limbs at successive offsets, through a one-limb writer that keeps the
+size.  `@[inline]`, so each byte order compiles to its own straight-line
+stores. -/
+@[inline] private def write4At
+    (w : UInt64 → (ba : ByteArray) → (off : USize) → off.toNat + 8 ≤ ba.size → ByteArray)
+    (hw : ∀ x ba off h, (w x ba off h).size = ba.size)
+    (a b c d : UInt64) (ba : ByteArray) (off : USize) (h : off.toNat + 32 ≤ ba.size) :
+    ByteArray :=
+  have h8 : (off + 8).toNat ≤ off.toNat + 8 := usize_toNat_add_le off 8
+  have h16 : (off + 16).toNat ≤ off.toNat + 16 := usize_toNat_add_le off 16
+  have h24 : (off + 24).toNat ≤ off.toNat + 24 := usize_toNat_add_le off 24
+  w d (w c (w b (w a ba off (by omega))
+    (off + 8) (by simp only [hw]; omega))
+    (off + 16) (by simp only [hw]; omega))
+    (off + 24) (by simp only [hw]; omega)
 
 /-- Write the big-endian encoding of `x` into `ba` at offset `off`.  The proof
 `off.toNat + 32 ≤ ba.size` is erased at runtime, so the writes are unchecked
@@ -885,68 +872,29 @@ and, on a uniquely-referenced buffer, land in place.  `off` is a `USize` so
 the stores are `ByteArray.uset`s and the generated C never boxes an offset
 as a `Nat`. -/
 def writeBEAt (x : UInt256) (ba : ByteArray) (off : USize) (h : off.toNat + 32 ≤ ba.size) : ByteArray :=
-  let ba1 := writeBELimbAt x.l0 ba off (by omega)
-  have h1 : ba1.size = ba.size := writeBELimbAt_size x.l0 ba off (by omega)
-  let ba2 := writeBELimbAt x.l1 ba1 (off + 8) (by
-    rw [h1]; simpa using usize_add8_ok (by omega : 1 < 4) h)
-  have h2 : ba2.size = ba.size := by
-    rw [show ba2.size = ba1.size from writeBELimbAt_size x.l1 ba1 (off + 8)
-      (by rw [h1]; simpa using usize_add8_ok (by omega : 1 < 4) h), h1]
-  let ba3 := writeBELimbAt x.l2 ba2 (off + 16) (by
-    rw [h2]; simpa using usize_add8_ok (by omega : 2 < 4) h)
-  have h3 : ba3.size = ba.size := by
-    rw [show ba3.size = ba2.size from writeBELimbAt_size x.l2 ba2 (off + 16)
-      (by rw [h2]; simpa using usize_add8_ok (by omega : 2 < 4) h), h2]
-  writeBELimbAt x.l3 ba3 (off + 24) (by
-    rw [h3]; simpa using usize_add8_ok (by omega : 3 < 4) h)
+  write4At writeBELimbAt writeBELimbAt_size x.l0 x.l1 x.l2 x.l3 ba off h
 
 /-- Write the little-endian encoding of `x` into `ba` at offset `off`.  Same
 `USize`-offset contract as `writeBEAt`. -/
 def writeLEAt (x : UInt256) (ba : ByteArray) (off : USize) (h : off.toNat + 32 ≤ ba.size) : ByteArray :=
-  let ba1 := writeLELimbAt x.l3 ba off (by omega)
-  have h1 : ba1.size = ba.size := writeLELimbAt_size x.l3 ba off (by omega)
-  let ba2 := writeLELimbAt x.l2 ba1 (off + 8) (by
-    rw [h1]; simpa using usize_add8_ok (by omega : 1 < 4) h)
-  have h2 : ba2.size = ba.size := by
-    rw [show ba2.size = ba1.size from writeLELimbAt_size x.l2 ba1 (off + 8)
-      (by rw [h1]; simpa using usize_add8_ok (by omega : 1 < 4) h), h1]
-  let ba3 := writeLELimbAt x.l1 ba2 (off + 16) (by
-    rw [h2]; simpa using usize_add8_ok (by omega : 2 < 4) h)
-  have h3 : ba3.size = ba.size := by
-    rw [show ba3.size = ba2.size from writeLELimbAt_size x.l1 ba2 (off + 16)
-      (by rw [h2]; simpa using usize_add8_ok (by omega : 2 < 4) h), h2]
-  writeLELimbAt x.l0 ba3 (off + 24) (by
-    rw [h3]; simpa using usize_add8_ok (by omega : 3 < 4) h)
+  write4At writeLELimbAt writeLELimbAt_size x.l3 x.l2 x.l1 x.l0 ba off h
 
 /-- `writeBEAt` preserves the buffer size. -/
 theorem size_writeBEAt (x : UInt256) (ba : ByteArray) (off : USize) (h : off.toNat + 32 ≤ ba.size) :
     (writeBEAt x ba off h).size = ba.size := by
-  unfold writeBEAt
-  simp [writeBELimbAt_size]
+  simp only [writeBEAt, write4At, writeBELimbAt_size]
 
 /-- `writeLEAt` preserves the buffer size. -/
 theorem size_writeLEAt (x : UInt256) (ba : ByteArray) (off : USize) (h : off.toNat + 32 ≤ ba.size) :
     (writeLEAt x ba off h).size = ba.size := by
-  unfold writeLEAt
-  simp [writeLELimbAt_size]
+  simp only [writeLEAt, write4At, writeLELimbAt_size]
 
 /-! ### spec equivalence for the in-place writers
 
-`write8At` is a chain of eight `ByteArray.set`s, so its law is proved at the
-`List` level: one `set` is one byte spliced into the list (`Array.toList_set`
-takes `ByteArray.set` down to `List.set`, and
-`List.set_eq_take_append_cons_drop` is the splice), and the chain is folded
-by `spliceFrom` below, whose law is a one-step induction.  The limb writers
-and the four-limb writers are then that law four times over, plus `take` /
-`drop` algebra: every rewrite is one of the same two facts — a `take` into
-the middle of a splice stops after the spliced bytes, a `drop` past it lands
-in the tail. -/
-
-/-- One `ByteArray.set`, as one `List.set` on the data. -/
-private theorem byteArray_set_toList (ba : ByteArray) (i : Nat) (v : UInt8)
-    (h : i < ba.size) :
-    (ba.set i v h).data.toList = ba.data.toList.set i v := by
-  cases ba; rfl
+One `uset` is one `List.set` on the data, and `spliceFrom` is a run of them at
+consecutive indices.  Adjacent splices compose, so a limb is a splice of eight
+bytes and a word one of thirty-two, and `spliceFrom_eq` says once what a splice
+leaves: the bytes before, the bytes written, the bytes after. -/
 
 /-- One `ByteArray.uset`, as one `List.set` on the data. -/
 private theorem byteArray_uset_toList (ba : ByteArray) (i : USize) (v : UInt8)
@@ -967,14 +915,20 @@ private theorem usize_toNat_add_of_lt {off : USize} {k : Nat}
   rw [Nat.mod_eq_of_lt hk']
   rw [Nat.mod_eq_of_lt (by omega)]
 
-/-- The list-level writer `write8At` denotes: set the given bytes at
-consecutive indices starting at `off`. -/
+/-- Set the given bytes at consecutive indices starting at `off`. -/
 private def spliceFrom (l : List UInt8) (off : Nat) : List UInt8 → List UInt8
   | [] => l
   | b :: bs => spliceFrom (l.set off b) (off + 1) bs
 
-/-- The general law of `write8At`, at any width: keep the first `off` bytes,
-write the given bytes, leave the rest. -/
+/-- Adjacent splices compose. -/
+private theorem spliceFrom_append : ∀ (bs cs l : List UInt8) (off : Nat),
+    spliceFrom l off (bs ++ cs) = spliceFrom (spliceFrom l off bs) (off + bs.length) cs
+  | [], _, _, _ => rfl
+  | b :: bs, cs, l, off => by
+      rw [List.cons_append, spliceFrom, spliceFrom_append bs cs, spliceFrom, List.length_cons,
+        show off + (bs.length + 1) = off + 1 + bs.length from by omega]
+
+/-- What a splice leaves: the first `off` bytes, the given bytes, the rest. -/
 private theorem spliceFrom_eq : ∀ (bs : List UInt8) (l : List UInt8) (off : Nat),
     off + bs.length ≤ l.length →
     spliceFrom l off bs = l.take off ++ bs ++ l.drop (off + bs.length)
@@ -993,206 +947,52 @@ private theorem spliceFrom_eq : ∀ (bs : List UInt8) (l : List UInt8) (off : Na
         List.length_cons, show off + (bs.length + 1) = off + 1 + bs.length from by omega]
       simp
 
-/-- `write8At` is the splice: `off.toNat` bytes, the eight written, the rest. -/
 private theorem write8At_toList (ba : ByteArray) (off : USize)
     (b0 b1 b2 b3 b4 b5 b6 b7 : UInt8) (h : off.toNat + 8 ≤ ba.size)
     (h' : off.toNat + 8 < USize.size) :
     (write8At ba off b0 b1 b2 b3 b4 b5 b6 b7 h).data.toList =
-      ba.data.toList.take off.toNat ++ [b0, b1, b2, b3, b4, b5, b6, b7]
-        ++ ba.data.toList.drop (off.toNat + 8) := by
-  have hlen : off.toNat + [b0, b1, b2, b3, b4, b5, b6, b7].length ≤ ba.data.toList.length := by
-    rw [← ByteArray.size_eq_toList_length]; simpa using h
-  have e : (write8At ba off b0 b1 b2 b3 b4 b5 b6 b7 h).data.toList
-      = spliceFrom ba.data.toList off.toNat [b0, b1, b2, b3, b4, b5, b6, b7] := by
-    unfold write8At
-    simp only [usetSpan, byteArray_uset_toList]
-    rw [show (off + USize.ofNat 0).toNat = off.toNat + 0 from by
-          exact usize_toNat_add_of_lt (by omega : off.toNat + 0 < USize.size),
-      show (off + USize.ofNat 1).toNat = off.toNat + 1 from by
-          simpa using usize_toNat_add_of_lt (by omega : off.toNat + 1 < USize.size),
-      show (off + USize.ofNat 2).toNat = off.toNat + 2 from by
-          simpa using usize_toNat_add_of_lt (by omega : off.toNat + 2 < USize.size),
-      show (off + USize.ofNat 3).toNat = off.toNat + 3 from by
-          simpa using usize_toNat_add_of_lt (by omega : off.toNat + 3 < USize.size),
-      show (off + USize.ofNat 4).toNat = off.toNat + 4 from by
-          simpa using usize_toNat_add_of_lt (by omega : off.toNat + 4 < USize.size),
-      show (off + USize.ofNat 5).toNat = off.toNat + 5 from by
-          simpa using usize_toNat_add_of_lt (by omega : off.toNat + 5 < USize.size),
-      show (off + USize.ofNat 6).toNat = off.toNat + 6 from by
-          simpa using usize_toNat_add_of_lt (by omega : off.toNat + 6 < USize.size),
-      show (off + USize.ofNat 7).toNat = off.toNat + 7 from by
-          simpa using usize_toNat_add_of_lt (by omega : off.toNat + 7 < USize.size)]
-    rfl
-  rw [e, spliceFrom_eq _ _ _ hlen]
-  simp
-
-/-- A `take` into the middle of a splice takes the prefix and the spliced
-bytes. -/
-private theorem take_append_splice (P D B : List UInt8) (k : Nat)
-    (hP : P.length + B.length = k) :
-    (P ++ B ++ D).take k = P ++ B := by
-  rw [List.append_assoc, List.take_append,
-    List.take_of_length_le (by omega), show k - P.length = B.length from by omega,
-    List.take_left' rfl]
-
-/-- A `drop` past a splice lands in the tail. -/
-private theorem drop_append_splice (P D B : List UInt8) (k j : Nat)
-    (hP : P.length + B.length = k) :
-    (P ++ B ++ D).drop (k + j) = D.drop j := by
-  rw [List.append_assoc, List.drop_append,
-    List.drop_eq_nil_of_le (by omega : P.length ≤ k + j),
-    show k + j - P.length = B.length + j from by omega, List.nil_append,
-    List.drop_length_add_append]
-
-/-- Splice one 8-byte chunk into a list at an offset. -/
-private def spliceLimb (l : List UInt8) (off : Nat) (B : List UInt8) : List UInt8 :=
-  l.take off ++ B ++ l.drop (off + 8)
-
-/-- Splice a list of 8-byte chunks at successive offsets. -/
-private def spliceLimbs : List UInt8 → Nat → List (List UInt8) → List UInt8
-  | l, _, [] => l
-  | l, off, B :: Bs => spliceLimbs (spliceLimb l off B) (off + 8) Bs
-
-/-- The law of `spliceLimbs`: the prefix, all chunks, then the tail. -/
-private theorem spliceLimbs_eq : ∀ (Bs : List (List UInt8)) (l : List UInt8) (off : Nat),
-    off + 8 * Bs.length ≤ l.length → (∀ B ∈ Bs, B.length = 8) →
-    spliceLimbs l off Bs = l.take off ++ Bs.foldr (· ++ ·) [] ++ l.drop (off + 8 * Bs.length)
-  | [], l, off, _, _ => by simp [spliceLimbs]
-  | B :: Bs, l, off, h, hB => by
-      have hB8 : B.length = 8 := hB B (by simp)
-      have hoff : (l.take off).length = off := by
-        rw [List.length_take, Nat.min_eq_left (by omega)]
-      have hlimb : spliceLimb l off B = l.take off ++ B ++ l.drop (off + 8) := rfl
-      have hlen_splice : (spliceLimb l off B).length = l.length := by
-        rw [hlimb]
-        have hlen_take : (l.take off).length = off := by
-          rw [List.length_take, Nat.min_eq_left (by omega)]
-        have hlen_drop : (l.drop (off + 8)).length = l.length - (off + 8) := by simp
-        calc
-          (l.take off ++ B ++ l.drop (off + 8)).length
-              = (l.take off).length + B.length + (l.drop (off + 8)).length := by
-                  rw [List.length_append, List.length_append]
-          _ = off + 8 + (l.length - (off + 8)) := by rw [hlen_take, hB8, hlen_drop]
-          _ = l.length := by
-            have hb : 1 ≤ (B :: Bs).length := by simp
-            omega
-      have ih := spliceLimbs_eq Bs (spliceLimb l off B) (off + 8)
-        (by
-          rw [hlen_splice]
-          have h' : off + 8 * (Bs.length + 1) ≤ l.length := by
-            simpa [List.length_cons] using h
-          omega)
-        (fun B' hB' => hB B' (List.mem_cons_of_mem B hB'))
-      rw [spliceLimbs, ih, hlimb,
-        take_append_splice (l.take off) (l.drop (off + 8)) B (off + 8)
-          (by rw [hoff, hB8]),
-        drop_append_splice (l.take off) (l.drop (off + 8)) B (off + 8) (8 * Bs.length)
-          (by rw [hoff, hB8]),
-        List.drop_drop,
-        List.length_cons, show off + 8 * (Bs.length + 1) = off + 8 + 8 * Bs.length from by omega]
-      simp [List.append_assoc]
-
-/-- A width-8 big-endian encoding is the eight shifted-out bytes, most
-significant first. -/
-private theorem encodeBEU_8_bytes (x : UInt64) :
-    encodeBEU 8 x.toNat =
-      [(x >>> 56).toUInt8, (x >>> 48).toUInt8, (x >>> 40).toUInt8, (x >>> 32).toUInt8,
-       (x >>> 24).toUInt8, (x >>> 16).toUInt8, (x >>> 8).toUInt8, (x >>> 0).toUInt8] := by
-  have e0 : (x >>> 0).toUInt8 = UInt8.ofNat (x.toNat % 256) := toUInt8_eq_ofNat_mod x
-  have e1 : (x >>> 8).toUInt8 = UInt8.ofNat (x.toNat / 256 ^ 1 % 256) :=
-    toUInt8_shiftRight_digit x (l := 1) (by omega)
-  have e2 : (x >>> 16).toUInt8 = UInt8.ofNat (x.toNat / 256 ^ 2 % 256) :=
-    toUInt8_shiftRight_digit x (l := 2) (by omega)
-  have e3 : (x >>> 24).toUInt8 = UInt8.ofNat (x.toNat / 256 ^ 3 % 256) :=
-    toUInt8_shiftRight_digit x (l := 3) (by omega)
-  have e4 : (x >>> 32).toUInt8 = UInt8.ofNat (x.toNat / 256 ^ 4 % 256) :=
-    toUInt8_shiftRight_digit x (l := 4) (by omega)
-  have e5 : (x >>> 40).toUInt8 = UInt8.ofNat (x.toNat / 256 ^ 5 % 256) :=
-    toUInt8_shiftRight_digit x (l := 5) (by omega)
-  have e6 : (x >>> 48).toUInt8 = UInt8.ofNat (x.toNat / 256 ^ 6 % 256) :=
-    toUInt8_shiftRight_digit x (l := 6) (by omega)
-  have e7 : (x >>> 56).toUInt8 = UInt8.ofNat (x.toNat / 256 ^ 7 % 256) :=
-    toUInt8_shiftRight_digit x (l := 7) (by omega)
-  rw [show (8 : Nat) = 7 + 1 from rfl, encodeBEU_cons 7 x.toNat,
-    show encodeBEU 7 x.toNat = encodeBEU (6 + 1) x.toNat from rfl, encodeBEU_cons 6 x.toNat,
-    show encodeBEU 6 x.toNat = encodeBEU (5 + 1) x.toNat from rfl, encodeBEU_cons 5 x.toNat,
-    show encodeBEU 5 x.toNat = encodeBEU (4 + 1) x.toNat from rfl, encodeBEU_cons 4 x.toNat,
-    show encodeBEU 4 x.toNat = encodeBEU (3 + 1) x.toNat from rfl, encodeBEU_cons 3 x.toNat,
-    show encodeBEU 3 x.toNat = encodeBEU (2 + 1) x.toNat from rfl, encodeBEU_cons 2 x.toNat,
-    show encodeBEU 2 x.toNat = encodeBEU (1 + 1) x.toNat from rfl, encodeBEU_cons 1 x.toNat,
-    show encodeBEU 1 x.toNat = encodeBEU (0 + 1) x.toNat from rfl, encodeBEU_cons 0 x.toNat,
-    Nat.pow_zero, Nat.div_one, e7, e6, e5, e4, e3, e2, e1, e0]
+      spliceFrom ba.data.toList off.toNat [b0, b1, b2, b3, b4, b5, b6, b7] := by
+  unfold write8At
+  simp only [usetSpan, byteArray_uset_toList]
+  have hk : ∀ k, k < 8 → (off + USize.ofNat k).toNat = off.toNat + k :=
+    fun k hk => usize_toNat_add_of_lt (by omega)
+  rw [hk 0 (by omega), hk 1 (by omega), hk 2 (by omega), hk 3 (by omega), hk 4 (by omega),
+    hk 5 (by omega), hk 6 (by omega), hk 7 (by omega)]
   rfl
 
-/-- A width-8 little-endian encoding is the same bytes, least significant
-first — the big-endian one reversed. -/
-private theorem encodeLEU_8_bytes (x : UInt64) :
-    encodeLEU 8 x.toNat =
-      [(x >>> 0).toUInt8, (x >>> 8).toUInt8, (x >>> 16).toUInt8, (x >>> 24).toUInt8,
-       (x >>> 32).toUInt8, (x >>> 40).toUInt8, (x >>> 48).toUInt8, (x >>> 56).toUInt8] := by
-  have h : encodeLEU 8 x.toNat = (encodeBEU 8 x.toNat).reverse := by
-    simp [encodeLEU, encodeBEU, encodeBE, natsToUInt8, List.map_reverse,
-      List.reverse_reverse]
-  rw [h, encodeBEU_8_bytes]
-  rfl
-
-/-- `writeBELimbAt` splices the limb's big-endian eight bytes in. -/
+/-- A limb's bytes are what `pushBELimb` pushes onto an empty buffer. -/
 private theorem writeBELimbAt_toList (x : UInt64) (ba : ByteArray) (off : USize)
     (h : off.toNat + 8 ≤ ba.size) (h' : off.toNat + 8 < USize.size) :
     (writeBELimbAt x ba off h).data.toList =
-      ba.data.toList.take off.toNat ++ encodeBEU 8 x.toNat
-        ++ ba.data.toList.drop (off.toNat + 8) := by
-  unfold writeBELimbAt
-  rw [write8At_toList ba off (x >>> 56).toUInt8 (x >>> 48).toUInt8
-    (x >>> 40).toUInt8 (x >>> 32).toUInt8 (x >>> 24).toUInt8 (x >>> 16).toUInt8
-    (x >>> 8).toUInt8 (x >>> 0).toUInt8 h h', ← encodeBEU_8_bytes x]
+      spliceFrom ba.data.toList off.toNat (encodeBEU 8 x.toNat) :=
+  (write8At_toList ba off _ _ _ _ _ _ _ _ h h').trans
+    (congrArg (spliceFrom _ _) (pushBELimb_eq x ByteArray.empty))
 
-/-- `writeLELimbAt` splices the limb's little-endian eight bytes in. -/
 private theorem writeLELimbAt_toList (x : UInt64) (ba : ByteArray) (off : USize)
     (h : off.toNat + 8 ≤ ba.size) (h' : off.toNat + 8 < USize.size) :
     (writeLELimbAt x ba off h).data.toList =
-      ba.data.toList.take off.toNat ++ encodeLEU 8 x.toNat
-        ++ ba.data.toList.drop (off.toNat + 8) := by
-  unfold writeLELimbAt
-  rw [write8At_toList ba off (x >>> 0).toUInt8 (x >>> 8).toUInt8
-    (x >>> 16).toUInt8 (x >>> 24).toUInt8 (x >>> 32).toUInt8 (x >>> 40).toUInt8
-    (x >>> 48).toUInt8 (x >>> 56).toUInt8 h h', ← encodeLEU_8_bytes x]
+      spliceFrom ba.data.toList off.toNat (encodeLEU 8 x.toNat) :=
+  (write8At_toList ba off _ _ _ _ _ _ _ _ h h').trans
+    (congrArg (spliceFrom _ _) (pushLELimb_eq x ByteArray.empty))
 
-/-- The four limb writes are exactly the list-level `spliceLimbs`. -/
-private theorem writeBEAt_to_spliceLimbs (x : UInt256) (ba : ByteArray) (off : USize)
-    (h : off.toNat + 32 ≤ ba.size) (h' : off.toNat + 32 < USize.size) :
-    (writeBEAt x ba off h).data.toList =
-      spliceLimbs ba.data.toList off.toNat
-        [encodeBEU 8 x.l0.toNat, encodeBEU 8 x.l1.toNat, encodeBEU 8 x.l2.toNat,
-          encodeBEU 8 x.l3.toNat] := by
-  have h8 : (off + 8).toNat = off.toNat + 8 := by
-    simpa using usize_toNat_add_of_lt (by omega : off.toNat + 8 < USize.size)
-  have h16 : (off + 16).toNat = off.toNat + 16 := by
-    simpa using usize_toNat_add_of_lt (by omega : off.toNat + 16 < USize.size)
-  have h24 : (off + 24).toNat = off.toNat + 24 := by
-    simpa using usize_toNat_add_of_lt (by omega : off.toNat + 24 < USize.size)
-  -- the `have`s in the definition are size bookkeeping, not value
-  show (writeBELimbAt x.l3
-      (writeBELimbAt x.l2
-        (writeBELimbAt x.l1 (writeBELimbAt x.l0 ba off (by omega)) (off + 8)
-          (by simp only [writeBELimbAt_size]; rw [h8]; omega))
-        (off + 16) (by simp only [writeBELimbAt_size]; rw [h16]; omega))
-      (off + 24) (by simp only [writeBELimbAt_size]; rw [h24]; omega)).data.toList = _
-  have hw0 := writeBELimbAt_toList x.l0 ba off (by omega) (by omega)
-  have hw1 := writeBELimbAt_toList x.l1 (writeBELimbAt x.l0 ba off (by omega)) (off + 8)
-      (by simp only [writeBELimbAt_size]; rw [h8]; omega) (by rw [h8]; omega)
-  have hw2 := writeBELimbAt_toList x.l2 (writeBELimbAt x.l1 (writeBELimbAt x.l0 ba off (by omega)) (off + 8)
-      (by simp only [writeBELimbAt_size]; rw [h8]; omega)) (off + 16)
-      (by simp only [writeBELimbAt_size]; rw [h16]; omega) (by rw [h16]; omega)
-  have hw3 := writeBELimbAt_toList x.l3 (writeBELimbAt x.l2 (writeBELimbAt x.l1 (writeBELimbAt x.l0 ba off (by omega)) (off + 8)
-      (by simp only [writeBELimbAt_size]; rw [h8]; omega)) (off + 16)
-      (by simp only [writeBELimbAt_size]; rw [h16]; omega)) (off + 24)
-      (by simp only [writeBELimbAt_size]; rw [h24]; omega) (by rw [h24]; omega)
-  simp only [hw0, hw1, hw2, hw3, h8, h16, h24]
-  change spliceLimbs ba.data.toList off.toNat
-      [encodeBEU 8 x.l0.toNat, encodeBEU 8 x.l1.toNat, encodeBEU 8 x.l2.toNat,
-        encodeBEU 8 x.l3.toNat] = _
-  rfl
+/-- Four limb writes are one splice, whichever way round a limb is written. -/
+private theorem write4At_toList
+    {w : UInt64 → (ba : ByteArray) → (off : USize) → off.toNat + 8 ≤ ba.size → ByteArray}
+    {hw : ∀ x ba off h, (w x ba off h).size = ba.size} {enc : Nat → List UInt8}
+    (hlen : ∀ n, (enc n).length = 8)
+    (hs : ∀ x ba off h, off.toNat + 8 < USize.size →
+      (w x ba off h).data.toList = spliceFrom ba.data.toList off.toNat (enc x.toNat))
+    (a b c d : UInt64) (ba : ByteArray) (off : USize) (h : off.toNat + 32 ≤ ba.size)
+    (h' : off.toNat + 32 < USize.size) :
+    (write4At w hw a b c d ba off h).data.toList =
+      spliceFrom ba.data.toList off.toNat
+        (enc a.toNat ++ enc b.toNat ++ enc c.toNat ++ enc d.toNat) := by
+  have h8 : (off + 8).toNat = off.toNat + 8 := usize_toNat_add_of_lt (k := 8) (by omega)
+  have h16 : (off + 16).toNat = off.toNat + 16 := usize_toNat_add_of_lt (k := 16) (by omega)
+  have h24 : (off + 24).toNat = off.toNat + 24 := usize_toNat_add_of_lt (k := 24) (by omega)
+  rw [write4At, hs d _ _ _ (by omega), hs c _ _ _ (by omega), hs b _ _ _ (by omega),
+    hs a _ _ _ (by omega), h8, h16, h24]
+  simp only [spliceFrom_append, List.length_append, hlen]
 
 /-- Spec equivalence for `writeBEAt`: it splices the big-endian encoding into
 `ba` at `off`, leaving all other bytes unchanged.  The overflow hypothesis is
@@ -1202,49 +1002,10 @@ theorem writeBEAt_eq (x : UInt256) (ba : ByteArray) (off : USize)
     (h : off.toNat + 32 ≤ ba.size) (h' : off.toNat + 32 < USize.size) :
     (writeBEAt x ba off h).data.toList =
       ba.data.toList.take off.toNat ++ toBEBytes x ++ ba.data.toList.drop (off.toNat + 32) := by
-  have hlen : off.toNat + 32 ≤ ba.data.toList.length := by
-    rw [← ByteArray.size_eq_toList_length]; exact h
-  have hE : ∀ y : UInt64, (encodeBEU 8 y.toNat).length = 8 :=
-    fun y => length_encodeBEU 8 y.toNat
-  rw [writeBEAt_to_spliceLimbs x ba off h h',
-    spliceLimbs_eq _ _ _ hlen (by simp [hE])]
-  simp [toBEBytes, encodeBEU_byteSize_limbs]
-
-/-- The four limb writes are exactly the list-level `spliceLimbs`. -/
-private theorem writeLEAt_to_spliceLimbs (x : UInt256) (ba : ByteArray) (off : USize)
-    (h : off.toNat + 32 ≤ ba.size) (h' : off.toNat + 32 < USize.size) :
-    (writeLEAt x ba off h).data.toList =
-      spliceLimbs ba.data.toList off.toNat
-        [encodeLEU 8 x.l3.toNat, encodeLEU 8 x.l2.toNat, encodeLEU 8 x.l1.toNat,
-          encodeLEU 8 x.l0.toNat] := by
-  have h8 : (off + 8).toNat = off.toNat + 8 := by
-    simpa using usize_toNat_add_of_lt (by omega : off.toNat + 8 < USize.size)
-  have h16 : (off + 16).toNat = off.toNat + 16 := by
-    simpa using usize_toNat_add_of_lt (by omega : off.toNat + 16 < USize.size)
-  have h24 : (off + 24).toNat = off.toNat + 24 := by
-    simpa using usize_toNat_add_of_lt (by omega : off.toNat + 24 < USize.size)
-  -- the `have`s in the definition are size bookkeeping, not value
-  show (writeLELimbAt x.l0
-      (writeLELimbAt x.l1
-        (writeLELimbAt x.l2 (writeLELimbAt x.l3 ba off (by omega)) (off + 8)
-          (by simp only [writeLELimbAt_size]; rw [h8]; omega))
-        (off + 16) (by simp only [writeLELimbAt_size]; rw [h16]; omega))
-      (off + 24) (by simp only [writeLELimbAt_size]; rw [h24]; omega)).data.toList = _
-  have hw0 := writeLELimbAt_toList x.l3 ba off (by omega) (by omega)
-  have hw1 := writeLELimbAt_toList x.l2 (writeLELimbAt x.l3 ba off (by omega)) (off + 8)
-      (by simp only [writeLELimbAt_size]; rw [h8]; omega) (by rw [h8]; omega)
-  have hw2 := writeLELimbAt_toList x.l1 (writeLELimbAt x.l2 (writeLELimbAt x.l3 ba off (by omega)) (off + 8)
-      (by simp only [writeLELimbAt_size]; rw [h8]; omega)) (off + 16)
-      (by simp only [writeLELimbAt_size]; rw [h16]; omega) (by rw [h16]; omega)
-  have hw3 := writeLELimbAt_toList x.l0 (writeLELimbAt x.l1 (writeLELimbAt x.l2 (writeLELimbAt x.l3 ba off (by omega)) (off + 8)
-      (by simp only [writeLELimbAt_size]; rw [h8]; omega)) (off + 16)
-      (by simp only [writeLELimbAt_size]; rw [h16]; omega)) (off + 24)
-      (by simp only [writeLELimbAt_size]; rw [h24]; omega) (by rw [h24]; omega)
-  simp only [hw0, hw1, hw2, hw3, h8, h16, h24]
-  change spliceLimbs ba.data.toList off.toNat
-      [encodeLEU 8 x.l3.toNat, encodeLEU 8 x.l2.toNat, encodeLEU 8 x.l1.toNat,
-        encodeLEU 8 x.l0.toNat] = _
-  rfl
+  rw [writeBEAt, write4At_toList (length_encodeBEU 8) writeBELimbAt_toList _ _ _ _ ba off h h',
+    ← encodeBEU_byteSize_limbs, ← toBEBytes,
+    spliceFrom_eq _ _ _ (by rw [length_toBEBytes, ← ByteArray.size_eq_toList_length]; exact h),
+    length_toBEBytes]
 
 /-- Spec equivalence for `writeLEAt`: it splices the little-endian encoding
 into `ba` at `off`, leaving all other bytes unchanged.  Same `USize`-offset
@@ -1253,77 +1014,80 @@ theorem writeLEAt_eq (x : UInt256) (ba : ByteArray) (off : USize)
     (h : off.toNat + 32 ≤ ba.size) (h' : off.toNat + 32 < USize.size) :
     (writeLEAt x ba off h).data.toList =
       ba.data.toList.take off.toNat ++ toLEBytes x ++ ba.data.toList.drop (off.toNat + 32) := by
-  have hlen : off.toNat + 32 ≤ ba.data.toList.length := by
-    rw [← ByteArray.size_eq_toList_length]; exact h
-  have hE : ∀ y : UInt64, (encodeLEU 8 y.toNat).length = 8 :=
-    fun y => length_encodeLEU 8 y.toNat
-  rw [writeLEAt_to_spliceLimbs x ba off h h',
-    spliceLimbs_eq _ _ _ hlen (by simp [hE])]
-  simp [toLEBytes, encodeLEU_byteSize_limbs]
+  rw [writeLEAt, write4At_toList (length_encodeLEU 8) writeLELimbAt_toList _ _ _ _ ba off h h',
+    ← encodeLEU_byteSize_limbs, ← toLEBytes,
+    spliceFrom_eq _ _ _ (by rw [length_toLEBytes, ← ByteArray.size_eq_toList_length]; exact h),
+    length_toLEBytes]
+
+/-- The zero word the writers grow by, or start from. -/
+private def zeroWord : ByteArray := .mk (.replicate byteSize 0)
+
+private theorem size_zeroWord : zeroWord.size = 32 := by
+  simp [zeroWord, ByteArray.size, byteSize]
 
 /-- The grown buffer is large enough for the word at `USize.ofNat acc.size`. -/
 private theorem push_grow_ok (acc : ByteArray) :
-    (USize.ofNat acc.size).toNat + 32 ≤ (acc ++ ByteArray.mk (Array.replicate byteSize 0)).size := by
-  rw [USize.toNat_ofNat', ← USize.size_eq_two_pow, ByteArray.size_append]
+    (USize.ofNat acc.size).toNat + 32 ≤ (acc ++ zeroWord).size := by
+  rw [USize.toNat_ofNat', ← USize.size_eq_two_pow, ByteArray.size_append, size_zeroWord]
   have hmod : acc.size % USize.size ≤ acc.size := Nat.mod_le _ _
-  have hmk : (ByteArray.mk (Array.replicate byteSize 0)).size = 32 := by
-    simp [ByteArray.size, byteSize]
-  rw [hmk]; omega
+  omega
 
 /-- A buffer size below which `USize.ofNat` cannot wrap, on any platform.
 `USize.size` is the honest bound but is platform-opaque, and `2 ^ 32` is
 emitted as a string parsed on every call, being wider than a C `unsigned`. -/
 abbrev noWrapLimit : Nat := 2147483648
 
-theorem noWrapLimit_le_usize_size : noWrapLimit ≤ USize.size := by
-  rcases System.Platform.numBits_eq with h | h <;> simp [noWrapLimit, USize.size, h]
+theorem noWrapLimit_le_usize_size : noWrapLimit ≤ USize.size :=
+  Nat.le_trans (by decide) USize.le_size
 
-/-- The four-limb big-endian chain, as a standalone helper.  Both `pushBE`
-(the kernel-reducible spec) and `pushBEFast` (the compiled fallback) call
-this, so the `@[csimp]` rewrite of `pushBE` to `pushBEFast` can never turn
-`pushBEFast`'s own fallback into a self-call. -/
+/-- The four-limb big-endian chain.  A definition of its own so that
+`pushBEFast` can fall back to it: falling back to `pushBE`, the `@[csimp]`
+rewrite would turn the call into a self-call. -/
 private def pushBELimbs (x : UInt256) (acc : ByteArray) : ByteArray :=
   pushBELimb x.l3 (pushBELimb x.l2 (pushBELimb x.l1 (pushBELimb x.l0 acc)))
 
-/-- The four-limb little-endian chain, as a standalone helper.  Same rationale
-as `pushBELimbs`. -/
+/-- The four-limb little-endian chain, separate for the same reason. -/
 private def pushLELimbs (x : UInt256) (acc : ByteArray) : ByteArray :=
   pushLELimb x.l0 (pushLELimb x.l1 (pushLELimb x.l2 (pushLELimb x.l3 acc)))
 
-/-- Append the big-endian encoding of `x` to an existing `ByteArray`.  The
-limb chain, so `decide +kernel` can evaluate encoders built on this; the
-offset write is `pushBEFast`, swapped in at code generation. -/
+/-- Append the big-endian encoding of `x` to an existing `ByteArray`.  Defined
+as the limb chain so that `decide +kernel` can evaluate encoders built on it. -/
 def pushBE (x : UInt256) (acc : ByteArray) : ByteArray :=
   pushBELimbs x acc
 
-/-- Append the little-endian encoding of `x`.  Same shape as `pushBE`. -/
+/-- Append the little-endian encoding of `x`. -/
 def pushLE (x : UInt256) (acc : ByteArray) : ByteArray :=
   pushLELimbs x acc
 
-/-- What `pushBE` runs as: grow by a zero word, then write into it.  A buffer
-too large for the offset falls back to the limb chain via `pushBELimbs`,
-not through `pushBE`, so `@[csimp]` cannot rewrite the fallback into a
-self-call. -/
+/-- What `pushBE` runs as: grow by a zero word, then write into it, or the limb
+chain for a buffer too large for a `USize` offset. -/
 def pushBEFast (x : UInt256) (acc : ByteArray) : ByteArray :=
   if acc.size + 32 < noWrapLimit then
-    writeBEAt x (acc ++ ByteArray.mk (Array.replicate byteSize 0)) (USize.ofNat acc.size)
+    writeBEAt x (acc ++ zeroWord) (USize.ofNat acc.size)
       (push_grow_ok acc)
   else pushBELimbs x acc
 
-/-- What `pushLE` runs as.  Same shape as `pushBEFast`. -/
+/-- What `pushLE` runs as. -/
 def pushLEFast (x : UInt256) (acc : ByteArray) : ByteArray :=
   if acc.size + 32 < noWrapLimit then
-    writeLEAt x (acc ++ ByteArray.mk (Array.replicate byteSize 0)) (USize.ofNat acc.size)
+    writeLEAt x (acc ++ zeroWord) (USize.ofNat acc.size)
       (push_grow_ok acc)
   else pushLELimbs x acc
 
-/-- Writing a word into the grown buffer leaves `acc`, then the word. -/
-private theorem splice_grown (acc : ByteArray) (w : List UInt8) :
-    (acc ++ ByteArray.mk (Array.replicate byteSize 0)).data.toList.take acc.size ++ w
-        ++ (acc ++ ByteArray.mk (Array.replicate byteSize 0)).data.toList.drop (acc.size + 32)
-      = acc.data.toList ++ w := by
+/-- Splicing a word into the grown buffer appends it.  `hout` is the law
+`writeBEAt_eq` / `writeLEAt_eq` states, at the offset the append writes to. -/
+private theorem toList_write_grown {acc out : ByteArray} {w : List UInt8}
+    (h : acc.size + 32 < noWrapLimit)
+    (hout : (USize.ofNat acc.size).toNat + 32 < USize.size → out.data.toList =
+      (acc ++ zeroWord).data.toList.take (USize.ofNat acc.size).toNat
+        ++ w ++ (acc ++ zeroWord).data.toList.drop
+          ((USize.ofNat acc.size).toNat + 32)) :
+    out.data.toList = acc.data.toList ++ w := by
+  have hu := noWrapLimit_le_usize_size
+  have hoff : (USize.ofNat acc.size).toNat = acc.size := USize.toNat_ofNat_of_lt' (by omega)
   have hlen : acc.data.toList.length = acc.size := by rw [ByteArray.size_eq_toList_length]
-  simp only [ByteArray.toList_data_append, Array.toList_replicate, byteSize]
+  rw [hout (by omega), hoff]
+  simp only [ByteArray.toList_data_append, zeroWord, Array.toList_replicate, byteSize]
   rw [List.take_append, hlen, List.take_of_length_le (by omega), Nat.sub_self,
     List.take_zero, List.append_nil, List.drop_append, hlen,
     List.drop_eq_nil_of_le (by omega), List.nil_append, Nat.add_sub_cancel_left]
@@ -1332,124 +1096,65 @@ private theorem splice_grown (acc : ByteArray) (w : List UInt8) :
 /-- `pushBE` appends the big-endian encoding. -/
 theorem pushBE_eq (x : UInt256) (acc : ByteArray) :
     (pushBE x acc).data.toList = acc.data.toList ++ encodeBEU byteSize x.toNat := by
-  unfold pushBE pushBELimbs
-  simp only [pushBELimb_eq, List.append_assoc]
-  rw [encodeBEU_byteSize_limbs x]
-  simp [List.append_assoc]
-
-/-- The offset write agrees with the limb chain, so it is what the compiler
-runs: both denote the same bytes, and `ByteArray.data_inj` lifts that to the
-buffers. -/
-@[csimp] theorem pushBE_eq_fast : @pushBE = @pushBEFast := by
-  funext x acc
-  rw [pushBEFast]
-  split
-  case isFalse => rfl
-  case isTrue h =>
-    have hu := noWrapLimit_le_usize_size
-    apply ByteArray.data_inj
-    rw [← Array.toList_inj, pushBE_eq]
-    have hoff : (USize.ofNat acc.size).toNat = acc.size :=
-      USize.toNat_ofNat_of_lt' (by omega)
-    rw [writeBEAt_eq x (acc ++ ByteArray.mk (Array.replicate byteSize 0)) (USize.ofNat acc.size)
-        (push_grow_ok acc) (by rw [hoff]; omega), hoff, splice_grown, toBEBytes]
+  simp only [pushBE, pushBELimbs, pushBELimb_eq, encodeBEU_byteSize_limbs, List.append_assoc]
 
 /-- `pushLE` appends the little-endian encoding. -/
 theorem pushLE_eq (x : UInt256) (acc : ByteArray) :
     (pushLE x acc).data.toList = acc.data.toList ++ encodeLEU byteSize x.toNat := by
-  unfold pushLE pushLELimbs
-  simp only [pushLELimb_eq, List.append_assoc]
-  rw [encodeLEU_byteSize_limbs x]
-  simp [List.append_assoc]
+  simp only [pushLE, pushLELimbs, pushLELimb_eq, encodeLEU_byteSize_limbs, List.append_assoc]
 
-/-- The offset write agrees with the limb chain, so it is what the compiler
-runs: both denote the same bytes, and `ByteArray.data_inj` lifts that to the
-buffers. -/
+/-- The offset write denotes the bytes the limb chain does, so it is what the
+compiler runs. -/
+@[csimp] theorem pushBE_eq_fast : @pushBE = @pushBEFast := by
+  funext x acc
+  rw [pushBEFast]
+  split
+  · next h =>
+      apply ByteArray.data_inj
+      rw [← Array.toList_inj, pushBE_eq]
+      exact (toList_write_grown h (writeBEAt_eq x _ _ (push_grow_ok acc))).symm
+  · rfl
+
 @[csimp] theorem pushLE_eq_fast : @pushLE = @pushLEFast := by
   funext x acc
   rw [pushLEFast]
   split
-  case isFalse => rfl
-  case isTrue h =>
-    have hu := noWrapLimit_le_usize_size
-    apply ByteArray.data_inj
-    rw [← Array.toList_inj, pushLE_eq]
-    have hoff : (USize.ofNat acc.size).toNat = acc.size :=
-      USize.toNat_ofNat_of_lt' (by omega)
-    rw [writeLEAt_eq x (acc ++ ByteArray.mk (Array.replicate byteSize 0)) (USize.ofNat acc.size)
-        (push_grow_ok acc) (by rw [hoff]; omega), hoff, splice_grown, toLEBytes]
+  · next h =>
+      apply ByteArray.data_inj
+      rw [← Array.toList_inj, pushLE_eq]
+      exact (toList_write_grown h (writeLEAt_eq x _ _ (push_grow_ok acc))).symm
+  · rfl
 
+/-- A word at offset `0` of the zero word is in bounds, and nowhere near a
+`USize` wrap. -/
+private theorem zeroWord_ok :
+    (0 : USize).toNat + 32 ≤ zeroWord.size
+      ∧ (0 : USize).toNat + 32 < USize.size := by
+  have h0 : (0 : USize).toNat = 0 := by simp
+  have hu : 2147483648 ≤ USize.size := noWrapLimit_le_usize_size
+  rw [h0, size_zeroWord]
+  exact ⟨by omega, by omega⟩
+
+/-- The four limbs written straight into a pre-sized zero buffer, most
+significant limb first.  One allocation, then 32 unchecked `ByteArray.uset`s. -/
 def toBEByteArrayFast (x : UInt256) : ByteArray :=
-  writeBEAt x (ByteArray.mk (Array.replicate byteSize 0)) (0 : USize)
-    (by
-      have hmk : (ByteArray.mk (Array.replicate byteSize 0)).size = 32 := by
-        simp [ByteArray.size, byteSize]
-      rw [hmk]
-      simp)
+  writeBEAt x zeroWord (0 : USize) zeroWord_ok.1
 
-/-- The fast encoder's data is the width-32 encoding. -/
-private theorem toBEByteArrayFast_data (x : UInt256) :
-    (toBEByteArrayFast x).data.toList = encodeBEU byteSize x.toNat := by
-  unfold toBEByteArrayFast
-  have hoff : (0 : USize).toNat = 0 := by simp
-  have hoff' : (0 : USize).toNat + 32 < USize.size := by
-    rw [hoff]
-    rw [USize.size_eq_two_pow]
-    cases System.Platform.numBits_eq with
-    | inl h => simp [h]
-    | inr h => simp [h]
-  rw [writeBEAt_eq x (ByteArray.mk (Array.replicate byteSize 0)) (0 : USize)
-      (by
-        have hmk : (ByteArray.mk (Array.replicate byteSize 0)).size = byteSize := by
-          simp only [ByteArray.size, Array.size_replicate]
-        rw [hmk]; simp)
-      hoff', hoff]
-  simp [toBEBytes, Array.toList_replicate]
+/-- The same, least significant limb first. -/
+def toLEByteArrayFast (x : UInt256) : ByteArray :=
+  writeLEAt x zeroWord (0 : USize) zeroWord_ok.1
 
-/-- The swap the compiler acts on. -/
 @[csimp] theorem toBEByteArray_eq_fast : @toBEByteArray = @toBEByteArrayFast := by
   funext x
   apply ByteArray.data_inj
-  rw [← Array.toList_inj]
-  simp only [toBEByteArray, encodeBEBytes, List.data_toByteArray, List.toList_toArray,
-    toBEByteArrayFast_data]
+  rw [← Array.toList_inj, toBEByteArrayFast, writeBEAt_eq x _ 0 zeroWord_ok.1 zeroWord_ok.2]
+  simp [toBEByteArray, encodeBEBytes, toBEBytes, zeroWord, Array.toList_replicate]
 
-/-- The four limbs written straight into a pre-sized zero buffer, least
-significant limb first.  One allocation, then 32 unchecked `ByteArray.uset`s. -/
-def toLEByteArrayFast (x : UInt256) : ByteArray :=
-  writeLEAt x (ByteArray.mk (Array.replicate byteSize 0)) (0 : USize)
-    (by
-      have hmk : (ByteArray.mk (Array.replicate byteSize 0)).size = 32 := by
-        simp [ByteArray.size, byteSize]
-      rw [hmk]
-      simp)
-
-/-- The fast encoder's data is the width-32 encoding. -/
-private theorem toLEByteArrayFast_data (x : UInt256) :
-    (toLEByteArrayFast x).data.toList = encodeLEU byteSize x.toNat := by
-  unfold toLEByteArrayFast
-  have hoff : (0 : USize).toNat = 0 := by simp
-  have hoff' : (0 : USize).toNat + 32 < USize.size := by
-    rw [hoff]
-    rw [USize.size_eq_two_pow]
-    cases System.Platform.numBits_eq with
-    | inl h => simp [h]
-    | inr h => simp [h]
-  rw [writeLEAt_eq x (ByteArray.mk (Array.replicate byteSize 0)) (0 : USize)
-      (by
-        have hmk : (ByteArray.mk (Array.replicate byteSize 0)).size = byteSize := by
-          simp only [ByteArray.size, Array.size_replicate]
-        rw [hmk]; simp)
-      hoff', hoff]
-  simp [toLEBytes, Array.toList_replicate]
-
-/-- The swap the compiler acts on for the little-endian encoder. -/
 @[csimp] theorem toLEByteArray_eq_fast : @toLEByteArray = @toLEByteArrayFast := by
   funext x
   apply ByteArray.data_inj
-  rw [← Array.toList_inj]
-  simp only [toLEByteArray, encodeLEBytes, List.data_toByteArray, List.toList_toArray,
-    toLEByteArrayFast_data]
+  rw [← Array.toList_inj, toLEByteArrayFast, writeLEAt_eq x _ 0 zeroWord_ok.1 zeroWord_ok.2]
+  simp [toLEByteArray, encodeLEBytes, toLEBytes, zeroWord, Array.toList_replicate]
 
 /-- **Refinement**: the `ByteArray` encoder agrees with the `List UInt8` encoder. -/
 theorem toList_toBEByteArray (x : UInt256) :
