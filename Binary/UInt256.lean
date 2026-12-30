@@ -6,37 +6,24 @@ import Binary.Fast
 # Binary.UInt256
 
 A 256-bit unsigned integer type (the EVM word size), held as four `UInt64`
-limbs, together with the usual fixed-width endianness codec (32 bytes) and its
-roundtrip theorems.
+limbs, with its 32-byte endianness codecs and their roundtrip theorems.
 
-`BitVec 256` is the obvious representation and was the one used here, but it
-is `Fin (2 ^ 256)`, which is a `Nat`, which above `2 ^ 63` is a heap GMP
-integer — so every operation on a word allocates, the byte codec most of all.
-Four limbs are one heap object with four unboxed scalars.  `toBitVec` is still
-here, now computed rather than stored, and every theorem is still stated
-through it or through `toNat`.
+* the type, `toBitVec` / `ofBitVec`, `ofNat` / `toNat`, the instances, and
+  wrap-around arithmetic and bitwise operations;
+* the bridge lemmas between `ofNat` and `toNat`, and the two limb
+  decompositions — `toNat_eq_limbs` for building a value out of limbs,
+  `toNat_window_l0` … `l3` for reading them back out;
+* the signed view, `ofInt` / `toInt`;
+* the codecs over `List UInt8` and over `ByteArray`, with four roundtrips each
+  and the refinement lemmas between them;
+* a word in a larger buffer: `pushBE` / `pushLE` append one, `writeBEAt` /
+  `writeLEAt` store one at an offset, `ofBEByteArrayAt` / `ofLEByteArrayAt`
+  read one.
 
-Contents:
-
-* the type `UInt256` with `toBitVec` / `ofBitVec` and their roundtrips,
-  `ofNat` / `toNat`, numerals, equality, `Repr`, and wrap-around arithmetic /
-  bitwise operations defined through the bit vector;
-* the bridge lemmas `toNat_lt`, `toNat_ofNat`, `toNat_inj`, `ofNat_toNat`,
-  and the two limb decompositions — `toNat_eq_limbs` for building a value out
-  of limbs, `toNat_window_l0` … `l3` for reading them back out;
-* the byte codec `toBEBytes` / `toLEBytes` / `ofBEBytes` / `ofLEBytes`
-  with the four roundtrip theorems;
-* the `ByteArray` codec `toBEByteArray` / `toLEByteArray` / `ofBEByteArray` /
-  `ofLEByteArray` with refinement lemmas (agreement with the `List UInt8`
-  codec) and the four roundtrip theorems;
-* and the limb-direct entry points that make the representation pay —
-  `toBEByteArrayFast` and `toLEByteArrayFast`, swapped in for the generic
-  `ByteArray` encoders by `@[csimp]`, `pushBE` / `pushLE` for appending a
-  word to an existing buffer in place, `writeBEAt` / `writeLEAt` for writing
-  a word into a pre-sized buffer at an offset, and `ofBEByteArrayAt` for
-  reading a big-endian word at a known offset, with `toNat_ofBEByteArrayAt`
-  as its agreement.  None of these builds a `Nat`; asking one of their
-  results for its `toNat` gives the cost straight back.
+`BitVec 256` and `Nat` are the specification throughout, and the limbs are what
+runs: each operation has a `…Fast` form, proved equal to its definition and
+swapped in by `@[csimp]`.  Only the shifts, and a result that is itself a wide
+`Nat` or `Int`, still cost a bignum.
 -/
 
 namespace Binary
@@ -44,14 +31,11 @@ namespace Binary
 /-- A 256-bit unsigned integer, as four 64-bit limbs, most significant first.
 
 `BitVec 256` would be the obvious field, and was: it is `Fin (2 ^ 256)`, which
-is a `Nat`, which above `2 ^ 63` is a heap GMP integer.  Every operation on
-one — including each step of the byte codec — then allocates.  Four `UInt64`s
-are one heap object with four unboxed scalars, and reading a 32-byte word into
-them costs 29 ns where the `Nat` costs 908.
-
-`toBitVec` below is the same bit vector, now computed rather than stored: it
-is the *denotation*, and every theorem in this file is still stated through
-it or through `toNat`.  Nothing in the codec calls it. -/
+is a `Nat`, which above `2 ^ 63` is a heap GMP integer, so every operation on
+one allocates.  Four `UInt64`s are one heap object with four unboxed scalars.
+`toBitVec` below is the same bit vector, computed rather than stored: the
+*denotation*, which every theorem in this file is stated through, directly or
+as `toNat`. -/
 structure UInt256 where
   /-- Bits 255…192. -/
   l0 : UInt64
@@ -140,29 +124,10 @@ def size : Nat := 2 ^ 256
 /-- The byte width of `UInt256` (the EVM word size). -/
 abbrev byteSize : Nat := 32
 
-/-! ## Limb ↔ `Int` bridge -/
-
-/-- The 256-bit two's-complement word of an integer (modulo `2 ^ 256`).  On
-the ABI's valid range this is exactly `encodeInt`'s representative: positive
-values as themselves, negative values as `2 ^ 256 + i`. -/
-def ofInt (i : Int) : UInt256 :=
-  if 0 ≤ i then ofNat i.toNat
-  else ofNat (2 ^ 256 - ((-i).toNat % 2 ^ 256))
-
-/-- The signed two's-complement interpretation of a 256-bit word. -/
-def toInt (x : UInt256) : Int :=
-  if x.toNat < 2 ^ 255 then (x.toNat : Int)
-  else (x.toNat : Int) - ((2 ^ 256 : Nat) : Int)
-
 /-! ## Bridge lemmas between `ofNat` and `toNat` -/
 
 theorem toNat_lt (x : UInt256) : x.toNat < size := x.toBitVec.isLt
 
-theorem toInt_bounds (x : UInt256) :
-    -((2 ^ 255 : Nat) : Int) ≤ x.toInt ∧ x.toInt < ((2 ^ 255 : Nat) : Int) := by
-  unfold toInt
-  have hlt : x.toNat < 2 ^ 256 := by simpa [size] using x.toNat_lt
-  split <;> rename_i h <;> omega
 theorem toNat_ofNat (n : Nat) : (ofNat n).toNat = n % size := by
   rw [toNat, ofNat, toBitVec_ofBitVec]
   exact BitVec.toNat_ofNat ..
@@ -178,78 +143,37 @@ theorem ofNat_toNat (x : UInt256) : ofNat x.toNat = x := by
   apply toNat_inj.mp
   rw [toNat_ofNat, Nat.mod_eq_of_lt x.toNat_lt]
 
-/-- The natural number represented by `ofInt i` inside a valid signed width. -/
-theorem toNat_ofInt_of_bounds {i : Int} {k : Nat} (hk0 : 0 < k) (hk : k ≤ 256)
-    (hi : -((2 ^ (k - 1) : Nat) : Int) ≤ i ∧ i < ((2 ^ (k - 1) : Nat) : Int)) :
-    (ofInt i).toNat =
-      if 0 ≤ i then i.toNat else 2 ^ 256 - (-i).toNat := by
-  unfold ofInt
-  have hle : 2 ^ (k - 1) ≤ 2 ^ 255 := Nat.pow_le_pow_right (by omega) (by omega : k - 1 ≤ 255)
-  have hleI : ((2 ^ (k - 1) : Nat) : Int) ≤ ((2 ^ 255 : Nat) : Int) := by exact_mod_cast hle
-  by_cases hpos : 0 ≤ i
-  · rw [ite_eq_left hpos, ite_eq_left hpos, toNat_ofNat, show size = 2 ^ 256 from rfl]
-    have hlt : i.toNat < 2 ^ 256 := by
-      have h : i < ((2 ^ 255 : Nat) : Int) := by omega
-      omega
-    rw [Nat.mod_eq_of_lt hlt]
-  · rw [ite_eq_right hpos, ite_eq_right hpos, toNat_ofNat, show size = 2 ^ 256 from rfl]
-    have hneg : i < 0 := by omega
-    have hmag : (-i).toNat ≤ 2 ^ 255 := by
-      have h : -((2 ^ 255 : Nat) : Int) ≤ i := by omega
-      omega
-    have hmod : (-i).toNat % 2 ^ 256 = (-i).toNat :=
-      Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt hmag (by decide))
-    rw [hmod]
-    by_cases heq : (-i).toNat = 0
-    · have : i = 0 := by omega
-      omega
-    · have hposmag : 0 < (-i).toNat := by omega
-      rw [Nat.mod_eq_of_lt (by omega)]
-
-/-- On the valid signed width, `toInt` inverts `ofInt`. -/
-theorem toInt_ofInt_of_bounds {i : Int} {k : Nat} (hk0 : 0 < k) (hk : k ≤ 256)
-    (hi : -((2 ^ (k - 1) : Nat) : Int) ≤ i ∧ i < ((2 ^ (k - 1) : Nat) : Int)) :
-    (ofInt i).toInt = i := by
-  unfold toInt
-  rw [toNat_ofInt_of_bounds hk0 hk hi]
-  have hle : 2 ^ (k - 1) ≤ 2 ^ 255 := Nat.pow_le_pow_right (by omega) (by omega : k - 1 ≤ 255)
-  have hleI : ((2 ^ (k - 1) : Nat) : Int) ≤ ((2 ^ 255 : Nat) : Int) := by exact_mod_cast hle
-  by_cases hpos : 0 ≤ i
-  · rw [ite_eq_left hpos]
-    have hlt : i.toNat < 2 ^ 255 := by
-      have h : i < ((2 ^ 255 : Nat) : Int) := by omega
-      omega
-    rw [ite_eq_left hlt]
-    omega
-  · rw [ite_eq_right hpos]
-    have hneg : i < 0 := by omega
-    have hmag : (-i).toNat ≤ 2 ^ 255 := by
-      have h : -((2 ^ 255 : Nat) : Int) ≤ i := by omega
-      omega
-    have hge : ¬ (2 ^ 256 - (-i).toNat < 2 ^ 255) := by omega
-    rw [ite_eq_right hge]
-    have hcast : ((2 ^ 256 - (-i).toNat : Nat) : Int) = ((2 ^ 256 : Nat) : Int) - ((-i).toNat : Int) := by
-      omega
-    rw [hcast]
-    omega
-
-/-- `toInt` is injective on 256-bit words. -/
-theorem toInt_inj {x y : UInt256} (h : x.toInt = y.toInt) : x = y := by
-  apply toNat_inj.mp
-  unfold toInt at h
-  have hx : x.toNat < 2 ^ 256 := by simpa [size] using x.toNat_lt
-  have hy : y.toNat < 2 ^ 256 := by simpa [size] using y.toNat_lt
-  by_cases hx2 : x.toNat < 2 ^ 255 <;> by_cases hy2 : y.toNat < 2 ^ 255 <;>
-    simp only [hx2, hy2, ite_true, ite_false] at h
-  all_goals omega
-
-
-
 /-- The bound in the `256 ^ byteSize` form used by the byte-codec layer. -/
 theorem toNat_lt_256 (x : UInt256) : x.toNat < 256 ^ byteSize := by
   have h := x.toNat_lt
   have e : 256 ^ byteSize = size := by decide
   rwa [e]
+
+/-- The value in terms of its limbs.  `BitVec.toNat_append` gives the `|||`
+form; each `or` is an `add` because the lower part is below the shift. -/
+theorem toNat_eq_limbs (x : UInt256) :
+    x.toNat = ((x.l0.toNat * 2 ^ 64 + x.l1.toNat) * 2 ^ 64 + x.l2.toNat) * 2 ^ 64
+      + x.l3.toNat := by
+  have h1 := x.l1.toBitVec.isLt
+  have h2 := x.l2.toBitVec.isLt
+  have h3 := x.l3.toBitVec.isLt
+  simp only [toNat, toBitVec, BitVec.toNat_append]
+  rw [← Nat.shiftLeft_add_eq_or_of_lt (by simpa using h3),
+    ← Nat.shiftLeft_add_eq_or_of_lt (by simpa using h2),
+    ← Nat.shiftLeft_add_eq_or_of_lt (by simpa using h1)]
+  simp only [Nat.shiftLeft_eq]
+  rfl
+
+/-- Each limb is a 64-bit window of `n`, so four shifts do it, and below
+`2 ^ 64` nothing is allocated. -/
+protected def ofNatFast (n : Nat) : UInt256 :=
+  ⟨UInt64.ofNat (n >>> 192), UInt64.ofNat (n >>> 128), UInt64.ofNat (n >>> 64), UInt64.ofNat n⟩
+
+@[csimp] theorem ofNat_eq_ofNatFast : @UInt256.ofNat = @UInt256.ofNatFast := by
+  funext n
+  rw [← toNat_inj, toNat_ofNat, toNat_eq_limbs]
+  simp only [UInt256.ofNatFast, UInt64.toNat_ofNat', Nat.shiftRight_eq_div_pow, size]
+  omega
 
 /-! ## Basic instances -/
 
@@ -273,28 +197,16 @@ protected def shiftRight (a : UInt256) (n : Nat) : UInt256 := ofBitVec (a.toBitV
 
 /-! ### the bitwise operations, limb-native
 
-The definitions above are the specification — a word operation *means* the
-`BitVec 256` one.  They were also how it got computed, and that is the bignum
-back: `toBitVec` rebuilds a 256-bit `BitVec`, which is a `Fin (2 ^ 256)`, which
-is a `Nat`, so a heap GMP integer above `2 ^ 63`; the operation runs on that;
-`ofBitVec` takes it apart again.  The limbs were paying for storage only.
+Exactly limbwise: `BitVec.and_append` and its siblings say the concatenation
+distributes, so no carry reasoning is needed.
 
-Bitwise operations are exactly limbwise — `BitVec.and_append` and its siblings
-say the concatenation distributes — so no carry reasoning is needed.
-`@[csimp]` redirects code generation and leaves the definitions, and every
-theorem about them, alone.
+The shifts stay on the `BitVec` route deliberately.  The amount is a runtime
+`Nat`, so a limb version wants case analysis on `n / 64` and `n % 64` plus the
+`UInt64 >>> 64` boundary, and nothing depends on them yet.
 
-Everything below is limb-native except the shifts, which stay on the `BitVec`
-route deliberately: the shift amount is a runtime `Nat`, so a limb version wants
-case analysis on `n / 64` and `n % 64` plus the `UInt64 >>> 64` boundary —
-bit-level reasoning rather than the arithmetic the other six needed — and
-nothing depends on them yet.  Measured at ~2750 ns an operation against ~14 for
-the bitwise three, if that changes.
-
-`bv_decide` would discharge any of these in a line and must not be used: it
+`bv_decide` would discharge any proof here in a line and must not be used: it
 emits a per-proof native axiom, which would land in the trust base of everything
-downstream.  These proofs need `propext` and `Quot.sound`, and `Classical.choice`
-for `not`, `sub` and `mul`. -/
+downstream.  These use Lean's three standard axioms and no other. -/
 
 protected def andFast (a b : UInt256) : UInt256 :=
   ⟨a.l0 &&& b.l0, a.l1 &&& b.l1, a.l2 &&& b.l2, a.l3 &&& b.l3⟩
@@ -332,21 +244,6 @@ private theorem ofBitVec_eq {x : UInt256} {v : BitVec 256} (h : v = x.toBitVec) 
   funext a
   exact ofBitVec_eq (by
     simp only [toBitVec, UInt256.notFast, UInt64.toBitVec_not, ← BitVec.not_append])
-
-/-- The value in terms of its limbs.  `BitVec.toNat_append` gives the `|||`
-form; each `or` is an `add` because the lower part is below the shift. -/
-theorem toNat_eq_limbs (x : UInt256) :
-    x.toNat = ((x.l0.toNat * 2 ^ 64 + x.l1.toNat) * 2 ^ 64 + x.l2.toNat) * 2 ^ 64
-      + x.l3.toNat := by
-  have h1 := x.l1.toBitVec.isLt
-  have h2 := x.l2.toBitVec.isLt
-  have h3 := x.l3.toBitVec.isLt
-  simp only [toNat, toBitVec, BitVec.toNat_append]
-  rw [← Nat.shiftLeft_add_eq_or_of_lt (by simpa using h3),
-    ← Nat.shiftLeft_add_eq_or_of_lt (by simpa using h2),
-    ← Nat.shiftLeft_add_eq_or_of_lt (by simpa using h1)]
-  simp only [Nat.shiftLeft_eq]
-  rfl
 
 /-! ### arithmetic, limb-native
 
@@ -594,11 +491,100 @@ theorem toNat_sub (a b : UInt256) : (a - b).toNat = (size - b.toNat + a.toNat) %
 theorem toNat_not (a : UInt256) : (~~~a).toNat = size - 1 - a.toNat :=
   toNat_not_def a
 
-/-! ## limb decomposition
+/-! ## The signed view
 
-What the byte codec needs: the value a word denotes, in terms of its limbs.
-`BitVec.toNat_append` gives the `|||` form; each `or` is an `add` because the
-lower part is below the shift. -/
+A word read as a two's-complement integer, and back. -/
+
+/-- The 256-bit two's-complement word of an integer (modulo `2 ^ 256`).  On
+the ABI's valid range this is exactly `encodeInt`'s representative: positive
+values as themselves, negative values as `2 ^ 256 + i`. -/
+def ofInt (i : Int) : UInt256 :=
+  if 0 ≤ i then ofNat i.toNat
+  else ofNat (2 ^ 256 - ((-i).toNat % 2 ^ 256))
+
+/-- The signed two's-complement interpretation of a 256-bit word. -/
+def toInt (x : UInt256) : Int :=
+  if x.toNat < 2 ^ 255 then (x.toNat : Int)
+  else (x.toNat : Int) - ((2 ^ 256 : Nat) : Int)
+
+/-- `ofInt` by the sign: `-(n + 1)` is the complement of `n`, so a small
+magnitude never becomes a wide `Nat`. -/
+def ofIntFast : Int → UInt256
+  | .ofNat n => ofNat n
+  | .negSucc n => ~~~(ofNat n)
+
+/-- The same identity backwards, the top limb deciding the sign. -/
+def toIntFast (x : UInt256) : Int :=
+  if x.l0 < 0x8000000000000000 then (x.toNat : Int) else Int.negSucc (~~~x).toNat
+
+@[csimp] theorem ofInt_eq_ofIntFast : @ofInt = @ofIntFast := by
+  funext i
+  rw [← toNat_inj]
+  cases i with
+  | ofNat n =>
+      have h0 : (0 : Int) ≤ Int.ofNat n := Int.natCast_nonneg n
+      rw [ofInt, ite_eq_left h0, ofIntFast]
+      rfl
+  | negSucc n =>
+      have hneg : ¬ (0 : Int) ≤ Int.negSucc n := by omega
+      have hmag : (-Int.negSucc n).toNat = n + 1 := by omega
+      rw [ofInt, ite_eq_right hneg, ofIntFast, hmag, toNat_not, toNat_ofNat, toNat_ofNat]
+      simp only [size]
+      omega
+
+@[csimp] theorem toInt_eq_toIntFast : @toInt = @toIntFast := by
+  funext x
+  have hx : x.toNat < 2 ^ 256 := x.toNat_lt
+  have h1 := UInt64.toNat_lt x.l1
+  have h2 := UInt64.toNat_lt x.l2
+  have h3 := UInt64.toNat_lt x.l3
+  have hlim := toNat_eq_limbs x
+  have hsign : x.l0 < 0x8000000000000000 ↔ x.toNat < 2 ^ 255 := by
+    rw [UInt64.lt_iff_toNat_lt, show (0x8000000000000000 : UInt64).toNat = 2 ^ 63 from rfl]
+    omega
+  unfold toInt toIntFast
+  simp only [hsign]
+  split
+  · rfl
+  · rw [toNat_not, Int.negSucc_eq, size]
+    omega
+
+theorem toInt_bounds (x : UInt256) :
+    -((2 ^ 255 : Nat) : Int) ≤ x.toInt ∧ x.toInt < ((2 ^ 255 : Nat) : Int) := by
+  have hlt : x.toNat < 2 ^ 256 := x.toNat_lt
+  unfold toInt
+  split <;> omega
+
+/-- The natural number represented by `ofInt i` inside a valid signed width. -/
+theorem toNat_ofInt_of_bounds {i : Int} {k : Nat} (hk0 : 0 < k) (hk : k ≤ 256)
+    (hi : -((2 ^ (k - 1) : Nat) : Int) ≤ i ∧ i < ((2 ^ (k - 1) : Nat) : Int)) :
+    (ofInt i).toNat =
+      if 0 ≤ i then i.toNat else 2 ^ 256 - (-i).toNat := by
+  have hle : 2 ^ (k - 1) ≤ 2 ^ 255 := Nat.pow_le_pow_right (by omega) (by omega)
+  unfold ofInt
+  split <;> rw [toNat_ofNat, size] <;> omega
+
+/-- On the valid signed width, `toInt` inverts `ofInt`. -/
+theorem toInt_ofInt_of_bounds {i : Int} {k : Nat} (hk0 : 0 < k) (hk : k ≤ 256)
+    (hi : -((2 ^ (k - 1) : Nat) : Int) ≤ i ∧ i < ((2 ^ (k - 1) : Nat) : Int)) :
+    (ofInt i).toInt = i := by
+  have hle : 2 ^ (k - 1) ≤ 2 ^ 255 := Nat.pow_le_pow_right (by omega) (by omega)
+  have h := toNat_ofInt_of_bounds hk0 hk hi
+  unfold toInt
+  split at h <;> split <;> omega
+
+/-- `toInt` is injective on 256-bit words. -/
+theorem toInt_inj {x y : UInt256} (h : x.toInt = y.toInt) : x = y := by
+  have hx : x.toNat < 2 ^ 256 := x.toNat_lt
+  have hy : y.toNat < 2 ^ 256 := y.toNat_lt
+  unfold toInt at h
+  apply toNat_inj.mp
+  split at h <;> split at h <;> omega
+
+/-! ## limb windows
+
+What the byte codec needs: each limb as a window of the value, the reading
+direction of `toNat_eq_limbs`. -/
 
 /-- Each limb is the corresponding 64-bit window of the value.  Stated in the
 `>>> s % 2 ^ 64` form because that is what the byte codec's `encodeBEU_add`
@@ -672,17 +658,20 @@ theorem toBEBytes_ofBEBytes {bs : List UInt8} (h : bs.length = byteSize) :
   rw [toNat_ofBEBytes_of_length h, ← h]
   exact encodeBEU_decodeBEU bs
 
+/-- The little-endian counterpart of `toNat_ofBEBytes_of_length`. -/
+theorem toNat_ofLEBytes_of_length {bs : List UInt8} (h : bs.length = byteSize) :
+    (ofLEBytes bs).toNat = decodeLEU bs := by
+  show (ofNat (decodeLEU bs)).toNat = decodeLEU bs
+  rw [toNat_ofNat]
+  apply Nat.mod_eq_of_lt
+  have hb := decodeLEU_lt bs
+  rwa [h] at hb
+
 /-- **Roundtrip**: decoding exactly `byteSize` little-endian bytes and re-encoding is the identity. -/
 theorem toLEBytes_ofLEBytes {bs : List UInt8} (h : bs.length = byteSize) :
     toLEBytes (ofLEBytes bs) = bs := by
-  have e : (ofLEBytes bs).toNat = decodeLEU bs := by
-    show (ofNat (decodeLEU bs)).toNat = decodeLEU bs
-    rw [toNat_ofNat]
-    apply Nat.mod_eq_of_lt
-    have hb := decodeLEU_lt bs
-    rwa [h] at hb
   show encodeLEU byteSize (ofLEBytes bs).toNat = bs
-  rw [e, ← h]
+  rw [toNat_ofLEBytes_of_length h, ← h]
   exact encodeLEU_decodeLEU bs
 
 /-! ## `ByteArray` codec (`byteSize` bytes, runtime I/O layer) -/
@@ -699,13 +688,9 @@ def ofBEByteArray (ba : ByteArray) : UInt256 := ofNat (decodeBEBytes ba)
 /-- Little-endian `ByteArray` → `UInt256`. -/
 def ofLEByteArray (ba : ByteArray) : UInt256 := ofNat (decodeLEBytes ba)
 
-/-! ### the encoder, limb-direct
+/-! ### a word's bytes are its limbs' bytes
 
-`toBEByteArray` above goes through `toNat`, which builds the bit vector and so
-the bignum — exactly the cost the limbs exist to avoid.  `toBEByteArrayFast`
-writes the four limbs straight into a pre-sized zero buffer, and `@[csimp]`
-swaps it in at code generation, so the definition above stays the one every
-theorem is about.  It is defined after the in-place writers it uses. -/
+What every limb-direct encoder below rests on. -/
 
 /-- The width-32 encoding is the four limb encodings in order.  Each step
 splits eight bytes off the bottom with `encodeBEU_add`; each limb is then the
@@ -736,31 +721,78 @@ private theorem encodeBEU_byteSize_limbs (x : UInt256) :
     encodeBEU_add 8 8 (x.toNat / 256 ^ 8 / 256 ^ 8), d1, d2, hl0, hl1, hl2, hl3]
 
 /-- The width-32 little-endian encoding is the four limb encodings in order,
-least significant limb first. -/
+least significant limb first: the big-endian statement, reversed. -/
 private theorem encodeLEU_byteSize_limbs (x : UInt256) :
     encodeLEU byteSize x.toNat =
       encodeLEU 8 x.l3.toNat ++ encodeLEU 8 x.l2.toNat ++ encodeLEU 8 x.l1.toNat
         ++ encodeLEU 8 x.l0.toNat := by
-  have hdvd : (256 : Nat) ^ 8 ∣ 2 ^ 64 := pow256_dvd_two_pow_64 (by omega)
-  have step : ∀ {e s k : Nat}, (256 : Nat) ^ e = 2 ^ s → x.toNat >>> s % 2 ^ 64 = k →
-      encodeLEU 8 (x.toNat / 256 ^ e) = encodeLEU 8 k := by
-    intro e s k he hw
-    rw [← hw, Nat.shiftRight_eq_div_pow, encodeLEU_mod_of_dvd hdvd, he]
-  have hl0 := step (by omega : (256 : Nat) ^ 24 = 2 ^ 192) (toNat_window_l0 x)
-  have hl1 := step (by omega : (256 : Nat) ^ 16 = 2 ^ 128) (toNat_window_l1 x)
-  have hl2 := step (by omega : (256 : Nat) ^ 8 = 2 ^ 64) (toNat_window_l2 x)
-  have hl3 : encodeLEU 8 x.toNat = encodeLEU 8 x.l3.toNat := by
-    rw [← toNat_window_l3 x, encodeLEU_mod_of_dvd hdvd]
-  have d1 : x.toNat / 256 ^ 8 / 256 ^ 8 = x.toNat / 256 ^ 16 := by
-    rw [Nat.div_div_eq_div_mul]
-  have d2 : x.toNat / 256 ^ 16 / 256 ^ 8 = x.toNat / 256 ^ 24 := by
-    rw [Nat.div_div_eq_div_mul]
-  show encodeLEU (8 + 24) x.toNat = _
-  rw [encodeLEU_add 8 24 x.toNat, show (24 : Nat) = 8 + 16 from rfl,
-    encodeLEU_add 8 16 (x.toNat / 256 ^ 8), show (16 : Nat) = 8 + 8 from rfl,
-    encodeLEU_add 8 8 (x.toNat / 256 ^ 8 / 256 ^ 8), d1, d2, hl3, hl2, hl1, hl0]
-  simp [List.append_assoc]
+  have hrev : ∀ len n, encodeLEU len n = (encodeBEU len n).reverse := fun len n => by
+    simp [encodeLEU, encodeBEU, encodeBE, natsToUInt8, List.map_reverse]
+  simp only [hrev, encodeBEU_byteSize_limbs, List.reverse_append, List.append_assoc]
 
+/-! ### the list codec, limb-direct
+
+The encoders cons the bytes straight off the machine words; the decoders
+assemble limbs from exactly 32 bytes and keep the `Nat` route for any other
+length. -/
+
+def toBEBytesFast (x : UInt256) : List UInt8 :=
+  beChunk 8 x.l0 (beChunk 8 x.l1 (beChunk 8 x.l2 (beChunk 8 x.l3 [])))
+
+def toLEBytesFast (x : UInt256) : List UInt8 :=
+  leChunk 8 x.l3 ++ (leChunk 8 x.l2 ++ (leChunk 8 x.l1 ++ leChunk 8 x.l0))
+
+@[csimp] theorem toBEBytes_eq_fast : @toBEBytes = @toBEBytesFast := by
+  funext x
+  simp only [toBEBytes, toBEBytesFast, beChunk_eq, encodeBEU_byteSize_limbs, List.append_assoc,
+    List.append_nil]
+
+@[csimp] theorem toLEBytes_eq_fast : @toLEBytes = @toLEBytesFast := by
+  funext x
+  simp only [toLEBytes, toLEBytesFast, leChunk_eq, encodeLEU_byteSize_limbs, List.append_assoc]
+
+def ofBEBytesFast : List UInt8 → UInt256
+  | [a0, a1, a2, a3, a4, a5, a6, a7, b0, b1, b2, b3, b4, b5, b6, b7,
+     c0, c1, c2, c3, c4, c5, c6, c7, d0, d1, d2, d3, d4, d5, d6, d7] =>
+      ⟨beWord8 a0 a1 a2 a3 a4 a5 a6 a7, beWord8 b0 b1 b2 b3 b4 b5 b6 b7,
+       beWord8 c0 c1 c2 c3 c4 c5 c6 c7, beWord8 d0 d1 d2 d3 d4 d5 d6 d7⟩
+  | bs => ofNat (decodeBEU bs)
+
+def ofLEBytesFast : List UInt8 → UInt256
+  | [a0, a1, a2, a3, a4, a5, a6, a7, b0, b1, b2, b3, b4, b5, b6, b7,
+     c0, c1, c2, c3, c4, c5, c6, c7, d0, d1, d2, d3, d4, d5, d6, d7] =>
+      ⟨beWord8 d7 d6 d5 d4 d3 d2 d1 d0, beWord8 c7 c6 c5 c4 c3 c2 c1 c0,
+       beWord8 b7 b6 b5 b4 b3 b2 b1 b0, beWord8 a7 a6 a5 a4 a3 a2 a1 a0⟩
+  | bs => ofNat (decodeLEU bs)
+
+/-- Eight bytes packed into a machine word encode back to themselves. -/
+private theorem encodeBEU_beWord8 (b0 b1 b2 b3 b4 b5 b6 b7 : UInt8) :
+    encodeBEU 8 (beWord8 b0 b1 b2 b3 b4 b5 b6 b7).toNat = [b0, b1, b2, b3, b4, b5, b6, b7] := by
+  rw [toNat_beWord8]; exact encodeBEU_decodeBEU [b0, b1, b2, b3, b4, b5, b6, b7]
+
+private theorem encodeLEU_beWord8 (b0 b1 b2 b3 b4 b5 b6 b7 : UInt8) :
+    encodeLEU 8 (beWord8 b7 b6 b5 b4 b3 b2 b1 b0).toNat = [b0, b1, b2, b3, b4, b5, b6, b7] := by
+  rw [toNat_beWord8_reverse]; exact encodeLEU_decodeLEU [b0, b1, b2, b3, b4, b5, b6, b7]
+
+/-- The 32 bytes are the encoding of the word assembled from them, so this is
+the roundtrip. -/
+@[csimp] theorem ofBEBytes_eq_fast : @ofBEBytes = @ofBEBytesFast := by
+  funext bs
+  unfold ofBEBytesFast
+  split
+  · refine (congrArg ofBEBytes ?_).trans (ofBEBytes_toBEBytes _)
+    simp only [toBEBytes, encodeBEU_byteSize_limbs, encodeBEU_beWord8]
+    rfl
+  · rfl
+
+@[csimp] theorem ofLEBytes_eq_fast : @ofLEBytes = @ofLEBytesFast := by
+  funext bs
+  unfold ofLEBytesFast
+  split
+  · refine (congrArg ofLEBytes ?_).trans (ofLEBytes_toLEBytes _)
+    simp only [toLEBytes, encodeLEU_byteSize_limbs, encodeLEU_beWord8]
+    rfl
+  · rfl
 
 private theorem byteArray_size_set (ba : ByteArray) (i : Nat) (v : UInt8) (h : i < ba.size) :
     (ba.set i v h).size = ba.size := by
@@ -1432,15 +1464,11 @@ theorem toList_toLEByteArray (x : UInt256) :
   simp only [toLEByteArray, encodeLEBytes, toLEBytes, List.data_toByteArray,
     List.toList_toArray]
 
-/-! ### the reader, limb-direct
+/-! ### the readers, limb-direct -/
 
-`ofBEByteArray` takes a buffer of any length and goes through `decodeBEBytes`,
-so it builds the `Nat`.  A word read at a known offset does not have to:
-`ofBEByteArrayAt` is four `beWord8At`s straight into limbs.  The bound is an
-argument rather than a `!`, so the thirty-two reads are unchecked — a caller
-reading a word has already established it to know the word is there. -/
-
-/-- Read the 32-byte big-endian word at `off`, straight into limbs. -/
+/-- Read the 32-byte big-endian word at `off`, straight into limbs.  The bound is
+an argument for the reason given at `beWord8At`: all thirty-two reads are then
+unchecked. -/
 def ofBEByteArrayAt (ba : ByteArray) (off : Nat) (h : off + 32 ≤ ba.size) : UInt256 :=
   ⟨beWord8At ba off        (by omega),
    beWord8At ba (off + 8)  (by omega),
@@ -1457,6 +1485,25 @@ theorem toNat_ofBEByteArrayAt (ba : ByteArray) (off : Nat) (h : off + 32 ≤ ba.
     decodeBEBytesFrom_eight ba (off + 8 + 8) (by omega),
     decodeBEBytesFrom_eight ba (off + 8 + 8 + 8) h, toNat_eq_limbs]
   simp only [ofBEByteArrayAt, Nat.add_assoc, Nat.reduceAdd]
+  omega
+
+/-- Read the 32-byte little-endian word at `off`, straight into limbs: the
+least significant limb is the first in the buffer. -/
+def ofLEByteArrayAt (ba : ByteArray) (off : Nat) (h : off + 32 ≤ ba.size) : UInt256 :=
+  ⟨leWord8At ba (off + 24) (by omega),
+   leWord8At ba (off + 16) (by omega),
+   leWord8At ba (off + 8)  (by omega),
+   leWord8At ba off        (by omega)⟩
+
+/-- **Agreement**, little-endian. -/
+theorem toNat_ofLEByteArrayAt (ba : ByteArray) (off : Nat) (h : off + 32 ≤ ba.size) :
+    (ofLEByteArrayAt ba off h).toNat = decodeLEBytesFrom ba off 32 := by
+  rw [decodeLEBytesFrom_add ba off 8 24 (by omega), decodeLEBytesFrom_add ba _ 8 16 (by omega),
+    decodeLEBytesFrom_add ba _ 8 8 (by omega), decodeLEBytesFrom_eight ba off (by omega),
+    decodeLEBytesFrom_eight ba (off + 8) (by omega),
+    decodeLEBytesFrom_eight ba (off + 8 + 8) (by omega),
+    decodeLEBytesFrom_eight ba (off + 8 + 8 + 8) h, toNat_eq_limbs]
+  simp only [ofLEByteArrayAt, Nat.add_assoc, Nat.reduceAdd]
   omega
 
 /-- **Refinement**: the `ByteArray` decoder agrees with the `List UInt8` decoder. -/
@@ -1486,12 +1533,34 @@ theorem toNat_ofLEByteArray_of_size {ba : ByteArray} (h : ba.size = byteSize) :
     (ofLEByteArray ba).toNat = decodeLEBytes ba := by
   have hlen : ba.data.toList.length = byteSize := by
     rw [← ByteArray.size_eq_toList_length]; exact h
-  have hb := decodeLEU_lt ba.data.toList
-  rw [hlen] at hb
-  have e : 256 ^ byteSize = size := by decide
-  rw [e] at hb
-  show (ofNat (decodeLEU ba.data.toList)).toNat = decodeLEU ba.data.toList
-  rw [toNat_ofNat, Nat.mod_eq_of_lt hb]
+  exact toNat_ofLEBytes_of_length hlen
+
+/-- What `ofBEByteArray` runs as: the limb read at exactly 32 bytes, the length
+it is nearly always given, and the `Nat` route at any other. -/
+def ofBEByteArrayFast (ba : ByteArray) : UInt256 :=
+  if h : ba.size = 32 then ofBEByteArrayAt ba 0 (by omega) else ofNat (decodeBEBytes ba)
+
+/-- What `ofLEByteArray` runs as. -/
+def ofLEByteArrayFast (ba : ByteArray) : UInt256 :=
+  if h : ba.size = 32 then ofLEByteArrayAt ba 0 (by omega) else ofNat (decodeLEBytes ba)
+
+@[csimp] theorem ofBEByteArray_eq_fast : @ofBEByteArray = @ofBEByteArrayFast := by
+  funext ba
+  unfold ofBEByteArrayFast
+  split
+  · next h =>
+      rw [← toNat_inj, toNat_ofBEByteArrayAt, toNat_ofBEByteArray_of_size h, ← h,
+        decodeBEBytesFrom_zero]
+  · rfl
+
+@[csimp] theorem ofLEByteArray_eq_fast : @ofLEByteArray = @ofLEByteArrayFast := by
+  funext ba
+  unfold ofLEByteArrayFast
+  split
+  · next h =>
+      rw [← toNat_inj, toNat_ofLEByteArrayAt, toNat_ofLEByteArray_of_size h, ← h,
+        decodeLEBytesFrom_zero]
+  · rfl
 
 /-- **Roundtrip**: encoding a `UInt256` to a big-endian `ByteArray` and decoding
     is the identity. -/
