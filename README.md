@@ -89,9 +89,23 @@ gets the reference pipeline; the bench's `encodeBEMinBytes` and
 
 ### `UInt256` on limbs
 
-`&&&`, `|||` and `^^^` cost about 10 ns each, `*` 14, `+` 36 and `-` 66.
-The shifts, the `Nat` and `Int` conversions and the byte-list codecs still go
-through a bignum.
+`&&&`, `|||`, `^^^` and `+` cost about 10 ns each, `*` 14 and `-` 15.
+The conversions stay on limbs too:
+
+| path | ref | now |
+|---|---|---|
+| `ofNat`, value below `2^64` | 472 ns | 9 ns |
+| `ofNat`, full width | 1027 ns | 434 ns |
+| `ofInt`, small negative | 1319 ns | 11 ns |
+| `toInt`, small negative | 746 ns | 17 ns |
+| `ofBEByteArray`, 32 bytes | 1778 ns | 19 ns |
+| `toBEBytes` | 1054 ns | 160 ns |
+| `ofBEBytes`, 32 bytes | 1650 ns | 33 ns |
+| `UInt64.toBEBytes`, value above `2^63` | 177 ns | 46 ns |
+| `UInt64.ofBEBytes`, value above `2^63` | 250 ns | 38 ns |
+
+Only the shifts, and a result that is itself a wide `Nat` or `Int`, still cost a
+bignum.
 
 ## Theorem index
 
@@ -242,7 +256,7 @@ every theorem is stated through it or through `toNat`.
   and the limb decompositions `toNat_eq_limbs` / `toNat_window_l0` … `l3`
 - Wrap-around arithmetic/bitwise ops via instances: `Add`, `Sub`, `Mul`,
   `AndOp`, `OrOp`, `XorOp`, `Complement`, `HShiftLeft`, `HShiftRight`,
-  with `toNat_add` / `toNat_mul` / `toNat_sub`
+  with `toNat_add` / `toNat_mul` / `toNat_sub` / `toNat_not`
 - Signed view: `ofInt`, `toInt`, with `toInt_bounds`, `toInt_ofInt_of_bounds`,
   `toInt_inj`
 - Byte codec (32 bytes): `toBEBytes`, `toLEBytes`, `ofBEBytes`, `ofLEBytes`
@@ -260,8 +274,8 @@ every theorem is stated through it or through `toNat`.
   `toNat_ofBEByteArray_of_size` / `toNat_ofLEByteArray_of_size`
 - At an offset: `writeBEAt` / `writeLEAt` into a pre-sized
   buffer (`writeBEAt_eq` / `writeLEAt_eq`: the encoding spliced in, every other
-  byte unchanged) and `ofBEByteArrayAt` out of one (`toNat_ofBEByteArrayAt`:
-  the windowed read)
+  byte unchanged) and `ofBEByteArrayAt` / `ofLEByteArrayAt` out of one
+  (`toNat_ofBEByteArrayAt` / `toNat_ofLEByteArrayAt`: the windowed read)
 
 ## Usage examples
 

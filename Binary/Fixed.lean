@@ -242,4 +242,45 @@ theorem UInt64.toLEBytes_ofLEBytes {bs : List UInt8} (h : bs.length = UInt64.byt
   rw [e, ← h]
   exact encodeLEU_decodeLEU bs
 
+/-! ### `UInt64`, off the machine word
+
+As a `Nat`, a `UInt64` at or above `2 ^ 63` is a bignum (`UInt16` and `UInt32`
+never are).  Its eight bytes are its own, so the chunk emitters and `beWord8` of
+`Binary.Fast` do it directly; a list of any other length keeps the `Nat`
+route. -/
+
+def UInt64.toBEBytesFast (x : UInt64) : List UInt8 := beChunk 8 x []
+
+def UInt64.toLEBytesFast (x : UInt64) : List UInt8 := leChunk 8 x
+
+def UInt64.ofBEBytesFast : List UInt8 → UInt64
+  | [b0, b1, b2, b3, b4, b5, b6, b7] => beWord8 b0 b1 b2 b3 b4 b5 b6 b7
+  | bs => UInt64.ofNat (decodeBEU bs)
+
+def UInt64.ofLEBytesFast : List UInt8 → UInt64
+  | [b0, b1, b2, b3, b4, b5, b6, b7] => beWord8 b7 b6 b5 b4 b3 b2 b1 b0
+  | bs => UInt64.ofNat (decodeLEU bs)
+
+@[csimp] theorem UInt64.toBEBytes_eq_fast : @UInt64.toBEBytes = @UInt64.toBEBytesFast := by
+  funext x
+  rw [UInt64.toBEBytesFast, beChunk_eq, List.append_nil, UInt64.toBEBytes]
+
+@[csimp] theorem UInt64.toLEBytes_eq_fast : @UInt64.toLEBytes = @UInt64.toLEBytesFast := by
+  funext x
+  rw [UInt64.toLEBytesFast, leChunk_eq, UInt64.toLEBytes]
+
+@[csimp] theorem UInt64.ofBEBytes_eq_fast : @UInt64.ofBEBytes = @UInt64.ofBEBytesFast := by
+  funext bs
+  unfold UInt64.ofBEBytesFast
+  split
+  · rw [UInt64.ofBEBytes, ← toNat_beWord8, UInt64.ofNat_toNat]
+  · rfl
+
+@[csimp] theorem UInt64.ofLEBytes_eq_fast : @UInt64.ofLEBytes = @UInt64.ofLEBytesFast := by
+  funext bs
+  unfold UInt64.ofLEBytesFast
+  split
+  · rw [UInt64.ofLEBytes, ← toNat_beWord8_reverse, UInt64.ofNat_toNat]
+  · rfl
+
 end Binary
